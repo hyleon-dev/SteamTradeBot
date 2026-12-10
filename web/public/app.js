@@ -141,7 +141,7 @@ async function loadDashboard() {
 
   tradesChart = drawChart(tradesChart, 'tradesChart', labels, [
     {label: 'Offers', data: data.map(d => d.trades), color: css('--accent')},
-    {label: 'Accepted', data: data.map(d => d.accepted || 0), color: css('--series-2')},
+    {label: 'Accepted', data: data.map(d => d.accepted || 0), color: css('--graphite')},
   ]);
 
   cardsChart = drawChart(cardsChart, 'cardsChart', labels, [
@@ -207,8 +207,8 @@ function formatNumber(n) {
   return Number(n || 0).toLocaleString('en-GB');
 }
 
-// Chart look: 2px lines, 8px points with a surface ring, 10% area wash, hairline grid.
-// Legend for the 2 series. Hover shows all series of one date (index mode).
+// Chart look: 2px lines, no area fill, points only on hover, horizontal hairlines only.
+// Legend with round dots. Hover shows all series of one date (index mode).
 function drawChart(existing, canvasId, labels, series) {
   if (existing) {
     existing.destroy();
@@ -221,9 +221,11 @@ function drawChart(existing, canvasId, labels, series) {
     data: {
       labels,
       datasets: series.map(s => ({
-        label: s.label, data: s.data, borderColor: s.color, backgroundColor: s.color + '1a',
-        borderWidth: 2, pointRadius: 4, pointHoverRadius: 6, pointBackgroundColor: s.color,
-        pointBorderColor: css('--sleeve'), pointBorderWidth: 2, tension: 0.25, fill: true,
+        label: s.label, data: s.data, borderColor: s.color, backgroundColor: s.color,
+        borderWidth: 2, pointRadius: 0, pointHitRadius: 12, pointHoverRadius: 5, pointBackgroundColor: s.color,
+        pointBorderColor: css('--page'), pointHoverBorderWidth: 2, fill: false,
+        // Monotone: the curve never swings past a data point (counts stay whole and >= 0)
+        cubicInterpolationMode: 'monotone',
       })),
     },
     options: {
@@ -232,15 +234,21 @@ function drawChart(existing, canvasId, labels, series) {
       maintainAspectRatio: false,
       interaction: {mode: 'index', intersect: false},
       plugins: {
-        legend: {align: 'start', labels: {boxWidth: 12, boxHeight: 12, color: css('--paper')}},
+        legend: {
+          align: 'start',
+          labels: {usePointStyle: true, pointStyle: 'circle', boxWidth: 8, boxHeight: 8, padding: 16, color: css('--paper')},
+        },
         tooltip: {
           backgroundColor: css('--raised'), borderColor: css('--rule-strong'), borderWidth: 1,
-          titleColor: css('--paper'), bodyColor: css('--paper'), padding: 10,
+          titleColor: css('--paper'), bodyColor: css('--paper'), padding: 12,
+          usePointStyle: true, boxWidth: 8, boxHeight: 8,
         },
       },
       scales: {
         // offset: points sit inside the plot, also when there is only one date
-        x: {grid, offset: true, border: {color: css('--rule')}},
+        // Labels stay horizontal. Chart.js skips labels that do not fit.
+        x: {grid: {display: false}, offset: true, border: {color: css('--rule')},
+          ticks: {maxRotation: 0, autoSkip: true, autoSkipPadding: 24}},
         y: {grid, border: {display: false}, beginAtZero: true, ticks: {precision: 0}},
       },
     },
@@ -286,10 +294,10 @@ async function loadTrades(highlightId) {
 // Bot decision plus what happened after it (auto decline, manual action).
 function tradeStatusHtml(t) {
   const base = t.accepted
-      ? '<span class="pill" data-tone="ok">✓ Accepted</span>'
+      ? '<span class="pill" data-tone="ok">Accepted</span>'
       : t.auto_declined
-          ? '<span class="pill" data-tone="bad">⊘ Declined automatically</span>'
-          : '<span class="pill" data-tone="warn">! Not accepted</span>';
+          ? '<span class="pill" data-tone="bad">Declined automatically</span>'
+          : '<span class="pill" data-tone="warn">Not accepted</span>';
   const manual = t.manual_action === 'accepted' ? '<span class="pill" data-tone="neutral">Accepted by you</span>'
       : t.manual_action === 'declined' ? '<span class="pill" data-tone="neutral">Declined by you</span>' : '';
   return `<span class="pills">${base}${manual}</span>`;
@@ -536,7 +544,7 @@ function setProgressHtml(set) {
   const complete = set.distinct >= set.setSize;
   const label = `${set.distinct} of ${set.setSize} cards`;
   return `<span class="set-progress"><progress max="${set.setSize}" value="${Math.min(set.distinct, set.setSize)}" aria-label="Set progress: ${label}"></progress>
-      ${set.distinct} / ${set.setSize}${complete ? ' ✔ complete' : ''}</span>`;
+      ${set.distinct} / ${set.setSize}${complete ? ' <span class="pill" data-tone="ok">Complete</span>' : ''}</span>`;
 }
 
 function setSummaryHtml(set) {

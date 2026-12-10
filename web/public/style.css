@@ -40,7 +40,7 @@
 .bot-state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   font-size: var(--step--1);
   color: var(--graphite);
   white-space: nowrap;
@@ -80,7 +80,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3) var(--space-3);
   color: var(--graphite);
   background: none;
@@ -89,8 +89,10 @@
   font-weight: 500;
   cursor: pointer;
 
+  /* Color change only. No surface block behind the tab. */
   &:hover {
     color: var(--paper);
+    background: none;
   }
 
   /* Visible focus inside the scroll box */
@@ -114,14 +116,14 @@
 }
 
 .tab-count {
-  min-inline-size: 1.4em;
+  min-inline-size: 20px;
   padding: 0 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--paper);
   font-size: var(--step--1);
-  font-weight: 600;
-  line-height: 1.5;
+  font-weight: 500;
+  line-height: 20px;
   text-align: center;
 
   &[hidden] {
@@ -212,7 +214,8 @@ input[type=text],
 input[type=password],
 input[type=search] {
   min-inline-size: 0;
-  padding: 7px 10px;
+  block-size: 36px;
+  padding: 0 12px;
   color: var(--paper);
   background: var(--sleeve);
   border: 1px solid var(--rule-strong);
@@ -239,7 +242,7 @@ input[type=checkbox] {
 /* Buttons. Default: quiet outline. Primary: the one main action. Danger: destructive. */
 button {
   min-block-size: 36px;
-  padding: 6px 14px;
+  padding: 4px 16px;
   color: var(--paper);
   background: transparent;
   border: 1px solid var(--rule-strong);
@@ -299,33 +302,43 @@ button.quiet {
   white-space: nowrap !important;
 }
 
-/* Status pills: a symbol plus a word. The tone shows only as the left edge. */
+/* Status: a dot plus a word, like the bot state in the top bar. The word carries the meaning,
+   the dot only adds the tone. Neutral: a hollow dot. */
 .pills {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: var(--space-1) var(--space-3);
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
-  border: 1px solid var(--rule-strong);
-  border-inline-start-width: 3px;
-  border-radius: var(--radius-control);
+  gap: var(--space-2);
   font-size: var(--step--1);
   white-space: nowrap;
 
-  &[data-tone="ok"] {
-    border-inline-start-color: var(--ok);
+  &::before {
+    content: "";
+    flex: none;
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    border: 2px solid var(--graphite);
   }
 
-  &[data-tone="bad"] {
-    border-inline-start-color: var(--bad);
+  &[data-tone="ok"]::before {
+    background: var(--ok);
+    border-color: var(--ok);
   }
 
-  &[data-tone="warn"] {
-    border-inline-start-color: var(--warn);
+  &[data-tone="bad"]::before {
+    background: var(--bad);
+    border-color: var(--bad);
+  }
+
+  &[data-tone="warn"]::before {
+    background: var(--warn);
+    border-color: var(--warn);
   }
 }
 
@@ -343,24 +356,32 @@ button.quiet {
   background: var(--raised);
   color: var(--paper);
 
-  &.foil {
-    background: linear-gradient(100deg, #3a3f6b, #2d5560 50%, #5b4a2c);
+  /* Tone as a small dot before the word, same idea as .pill */
+  &:is(.protected, .never, .restart, .hot)::before {
+    content: "";
+    display: inline-block;
+    inline-size: 6px;
+    block-size: 6px;
+    margin-inline-end: 6px;
+    border-radius: 50%;
+    background: var(--tone);
+    vertical-align: 0.1em;
   }
 
   &.protected {
-    box-shadow: inset 0 0 0 1px var(--gets);
+    --tone: var(--gets);
   }
 
   &.never {
-    box-shadow: inset 0 0 0 1px var(--bad);
+    --tone: var(--bad);
   }
 
   &.restart {
-    box-shadow: inset 0 0 0 1px var(--warn);
+    --tone: var(--warn);
   }
 
   &.hot {
-    box-shadow: inset 0 0 0 1px var(--ok);
+    --tone: var(--ok);
   }
 }
 
@@ -511,8 +532,13 @@ button.quiet {
   display: block;
   block-size: 100%;
   min-inline-size: 2px;
-  background: var(--accent);
+  background: var(--rule-strong);
   border-radius: 0 4px 4px 0;
+}
+
+/* Only the most frequent reason gets the accent */
+.bar-list li:first-child .bar {
+  background: var(--accent);
 }
 
 .bar-value {
@@ -596,7 +622,7 @@ button.quiet {
 .thumbs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-2);
 
   img {
     inline-size: 56px;
@@ -644,7 +670,7 @@ button.quiet {
   }
 
   li::marker {
-    color: var(--warn);
+    color: var(--graphite);
   }
 }
 
@@ -793,10 +819,10 @@ th {
   display: flex;
   flex-direction: column;
   margin: 0;
-  padding: 6px;
+  padding: var(--space-2);
   background: var(--raised);
   border: 1px solid var(--rule-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
 }
 
 .card-frame {
@@ -848,7 +874,7 @@ th {
 
 .link-button {
   flex: 1;
-  padding: 4px 0;
+  padding: var(--space-1) 0;
   text-align: center;
   font-size: 0.75rem;
   color: var(--paper);
@@ -877,8 +903,8 @@ th {
   position: absolute;
   inset-block-start: -8px;
   inset-inline-end: -8px;
-  padding: 0 7px;
-  border-radius: 999px;
+  padding: 0 8px;
+  border-radius: 12px;
   background: var(--paper);
   color: var(--page);
   font-family: var(--font-display);
@@ -1102,9 +1128,27 @@ dialog::backdrop {
   gap: var(--space-2);
   font-size: var(--step--1);
 
+  /* Quiet track. Set progress is not an action, so no accent. */
   progress {
     inline-size: 120px;
-    accent-color: var(--accent);
+    block-size: 6px;
+    appearance: none;
+    border: 0;
+    border-radius: 3px;
+    background: var(--raised);
+    overflow: hidden;
+
+    &::-webkit-progress-bar {
+      background: var(--raised);
+    }
+
+    &::-webkit-progress-value {
+      background: var(--graphite);
+    }
+
+    &::-moz-progress-bar {
+      background: var(--graphite);
+    }
   }
 
   .hint {
@@ -1174,7 +1218,7 @@ dialog::backdrop {
 .field-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
 
   &.wide {
     grid-column: 1 / -1;
@@ -1197,19 +1241,18 @@ dialog::backdrop {
 }
 
 .rule-step {
+  --tone: var(--ok);
   counter-increment: rule-step;
-  padding: var(--space-3) var(--space-4) var(--space-4);
+  padding: var(--space-4);
   border: 1px solid var(--rule);
-  border-inline-start: 4px solid var(--ok);
   border-radius: var(--radius-card);
 
   &.remove {
-    border-inline-start-color: var(--bad);
-    background: color-mix(in srgb, var(--bad) 6%, transparent);
+    --tone: var(--bad);
   }
 
   &.limit {
-    border-inline-start-color: var(--warn);
+    --tone: var(--warn);
   }
 
   .hint {
@@ -1217,13 +1260,28 @@ dialog::backdrop {
   }
 }
 
+/* Step number in a ring. The ring color shows the kind: allow, remove, limit. */
 .rule-step-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-block-end: var(--space-1);
   font-size: var(--step-0);
 
   &::before {
-    content: counter(rule-step) ". ";
-    color: var(--graphite);
+    content: counter(rule-step);
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border: 2px solid var(--tone);
+    border-radius: 50%;
+    color: var(--paper);
+    font-family: var(--font-text);
+    font-size: var(--step--1);
+    font-weight: 500;
+    line-height: 1;
   }
 }
 

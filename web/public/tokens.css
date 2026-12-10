@@ -60,9 +60,6 @@
   --gets: #1fa696;
   --gives: #c27d22;
 
-  /* Second chart series (accepted offers). Validated with --accent. */
-  --series-2: #d16ba5;
-
   /* Status. Always with an icon or word, never color alone. */
   --ok: #4cc27a;
   --bad: #e5636a;

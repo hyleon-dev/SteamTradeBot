@@ -150,7 +150,7 @@
 .password-row input {
   flex: 1;
   min-inline-size: 0;
-  padding: 10px 12px;
+  padding: var(--space-2) var(--space-3);
   font-size: max(1rem, 1em);
   color: var(--paper);
   background: var(--page);
@@ -214,8 +214,15 @@
     border-inline-start-color: var(--bad);
   }
 
+  /* Same status dot as in the app: a dot plus the words of the message */
   &.is-error::before {
-    content: "✕ ";
-    color: var(--bad);
+    content: "";
+    display: inline-block;
+    inline-size: 8px;
+    block-size: 8px;
+    margin-inline-end: var(--space-2);
+    border-radius: 50%;
+    background: var(--bad);
+    vertical-align: 0.05em;
   }
 }
