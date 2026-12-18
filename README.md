@@ -13,7 +13,7 @@ It reports every offer to Discord, forwards chat messages to your main account a
 - **Automatic accept and mobile confirmation.** The bot confirms trades with the identity secret. Offers where the bot gives nothing need no confirmation.
 - **Declined offers stay open.** The bot notifies you on Discord so that you can check the offer manually. Only clear cases are declined automatically, and only if `AUTO_DECLINE_CLEAR_CASES=true`.
 - **Chat forwarding.** Friend messages to the bot are forwarded to your main account. The sender gets a reply that points to the main account, at most once per 5 minutes per chat.
-- **Discord notifications** for bot start, disconnect, every offer (with the planned card swaps or the reasons for rejection) and failed accepts.
+- **Discord notifications** for bot start, disconnect, every offer (with the planned card swaps or the reasons for rejection) and failed accepts. Each message is an embed. An offer shows the cards in two columns: left the cards the bot gets, right the cards it gives. An empty line separates the trades, e.g. 2 cards for 1. Cards in no trade come last under "Not paired". The color shows the result: green = accepted, red = declined or error, orange = check manually, yellow = wishlist. When an offer closes, the bot edits its message: done, in trade hold, canceled by the partner, declined (automatically, via web UI or in Steam), countered or expired. The decision of the bot stays in the field "Bot decision". Closed offers without a trade are grey.
 - **Automatic reconnect** after connection loss. Expired web sessions are refreshed.
 - **Uptime Kuma** push heartbeat every 60 seconds.
 - **Prometheus metrics** at `/metrics`.
@@ -24,7 +24,7 @@ It reports every offer to Discord, forwards chat messages to your main account a
 | Tab | Content |
 |---|---|
 | **Dashboard** | Total trades, acceptance rate, cards received and given. Charts over time, grouped by day, week or month. Declined offers per reason (last 7 days, 30 days or all time), plus counts of automatic and manual actions. |
-| **Open offers** | Active offers on Steam with the reasons of the bot. Accept or decline them with one click (with a confirm dialog). A manual accept does not check the rules again. Protected cards are still reserved. Each manual action goes to Discord. The tab shows the number of open offers. |
+| **Open offers** | Active offers on Steam with the reasons of the bot. Accept or decline them with one click (with a confirm dialog). A manual accept does not check the rules again. Protected cards are still reserved. The Discord message of the offer then shows "accepted via web UI" or "declined via web UI". The tab shows the number of open offers. |
 | **Trades** | The last 100 offers with partner, card images, status and decline reason. Shows automatic declines and manual actions. Filter by accepted or declined. Updates **live** when a new offer arrives. |
 | **Inventory** | Cards of the bot by set (normal and foil apart), with duplicates and set progress. Filter by name, protected sets or sets with duplicates. The set size comes from the badge page of the bot. It loads when you open a set, or for all sets with "Load missing set sizes" (one after the other, with a pause for Steam). Loaded sizes stay in the database for good. |
 | **Wishlist** | Card sets you collect, with target, progress, market prices and costs. See [Wishlist](#wishlist). |
@@ -109,7 +109,7 @@ You can add a set by App ID in the Wishlist tab, with **Add to wishlist** in an 
 
 **Marks and messages:**
 - Cards the wishlist still needs have a frame and a **Wishlist** badge in Open offers and Trades. Given cards that the wishlist needs are marked too.
-- The Discord message of a new offer gets a line like `⭐ Bot gets 2 wishlist cards: …`.
+- The Discord message of a new offer gets a note like `⭐ Bot gets 2 wishlist cards: …`.
 - With `DISCORD_NOTIFY_WISHLIST_CARDS=true`, a done trade that brings needed cards sends one extra Discord message. It shows the progress per card (e.g. 2/5 → 3/5), the value and complete sets. With a trade hold, the message comes after the hold.
 
 ### Userscript
@@ -314,12 +314,14 @@ inventory.js              Groups the bot inventory by set, reads set sizes from 
 bot.js                    Bridge between web routes and the bot (no circular require)
 config.js                 Loads and writes .env, field metadata for the web UI
 db.js, migrations.js      SQLite storage and schema migrations
-wishlist.js               Wishlist logic: needs, protection check, costs, view, price alarm, Discord text (no I/O)
+wishlist.js               Wishlist logic: needs, protection check, costs, view, price alarm, Discord embeds (no I/O)
 wishlistStore.js          Wishlist and market price tables
 wishlistService.js        Wishlist actions for web UI, userscript API and bot
 market.js                 Steam market: search, prices, order book, currencies, badge page parser
 priceQueue.js             Loads market prices one after the other, pauses on rate limits
-discord.js                Discord webhook
+discord.js                Discord webhook: sends embeds
+discordEmbed.js           Discord embed colors, limits and helpers (no I/O)
+offerMessage.js           Discord embed of an offer and its update on a state change (no I/O)
 metrics.js                Prometheus metrics
 events.js                 Event bus between bot and web server
 state.js                  Runtime state for the status page

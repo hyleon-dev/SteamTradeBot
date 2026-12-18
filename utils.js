@@ -55,10 +55,12 @@ function itemsToText(items) {
 }
 
 // Readable card name, e.g. "Companion Cube (Portal 2, Foil)".
+// Some card names end with " (Trading Card)", e.g. "Vengeful Spirit (Trading Card)". That part is removed.
 function cardLabel(item) {
     if (!item.isTradingCard) return `${item.name} (${item.type})`;
     const foil = item.border === 'cardborder_1' ? ', Foil' : '';
-    return `${item.name} (${trimItemType(item.type)}${foil})`;
+    const name = item.name.replace(/ \(Trading Card\)/gi, '');
+    return `${name} (${trimItemType(item.type)}${foil})`;
 }
 
 // Card list with counts, e.g. "2× A (Game), B (Game)".
@@ -118,9 +120,12 @@ function findLastCopies(offer, duplicatesOnlyIds, ownedCounts) {
 // setRules: from setRules.buildSetRules.
 // wishlistNeeds: from wishlist.buildNeeds. null = wishlist protection is off.
 // reasons: [{ code, text, clear }]. clear = bot can decline without a manual check.
+// tradeGroups: [{ receive: [], give: [] }], one entry per trade the rules allow, e.g. 2 cards for 1.
+// unpaired: { receive: [], give: [] }, the cards of the offer that are in no group.
 function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAppIdGive, ownedCounts = null, wishlistNeeds = null }) {
     const reasons = [];
-    const discordLines = [];
+    const tradeGroups = [];
+    const addGroup = (receive, give) => tradeGroups.push({ receive, give });
     const addReason = (code, text, clear = false) => reasons.push({ code, text: `🔴 ${text}`, clear });
     const duplicatesOnly = setRules.duplicatesOnly;
 
@@ -193,8 +198,6 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
         addReason('never_get', `Bot would get cards of games it never takes: ${formatCards(neverGet)}`);
     }
 
-    discordLines.push('↔️ Following trades will be made:');
-
     // Same-set swaps (same app, same border). Only for sets that allow them.
     // Each side keeps the cards left over.
     const itemsToGiveMap = groupByKey(itemsToGive);
@@ -206,9 +209,7 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
         const swappedGive = give.splice(0, count);
         const swappedReceive = receive.splice(0, count);
         for (let i = 0; i < count; i++) {
-            discordLines.push(`➡️ ${swappedReceive[i].name} (${trimItemType(swappedReceive[i].type)}) 
-⬅️ ${swappedGive[i].name} (${trimItemType(swappedGive[i].type)}) 
-`);
+            addGroup([swappedReceive[i]], [swappedGive[i]]);
         }
     });
 
@@ -243,6 +244,8 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
                 && giveOfSameBorder.length <= receiveOfSameBorder.length * 2;
 
             if (conditions) {
+                // Each received sale card goes with the next 2 given cards
+                receiveOfSameBorder.forEach((item, j) => addGroup([item], giveOfSameBorder.slice(j * 2, j * 2 + 2)));
                 for (let i = 0; i < receiveOfSameBorder.length * 2 && i < giveOfSameBorder.length; i++) {
                     const idx = itemsToGive.indexOf(giveOfSameBorder[i]);
                     if (idx !== -1) itemsToGive.splice(idx, 1);
@@ -279,6 +282,8 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
                 if (idx !== -1) itemsToGive.splice(idx, 1);
             }
             if (conditions) {
+                // Each given sale card goes with the next 3 received cards
+                giveItems.forEach((item, i) => addGroup(receiveItems.slice(i * 3, i * 3 + 3), [item]));
                 for (let j = 0; j < giveItems.length * 3; j++) {
                     const idx = itemsToReceive.indexOf(receiveItems[j]);
                     if (idx !== -1) itemsToReceive.splice(idx, 1);
@@ -303,19 +308,28 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
         addReason('ratio', `Cross-set trade needs 2 ${type} cards for each ${type} card. Bot gives ${give.length} (${formatCards(give)}) and needs ${give.length * 2}, but gets ${receive.length}${got}`);
     });
 
-    // Discord lines for cross-set trades
-    if (crossSetItemCountValid && itemsToGive.length > 0) {
-        for (let i = 0; i < itemsToGive.length; i++) {
-            discordLines.push(`➡️ ${itemsToReceive[i * 2].name} (${trimItemType(itemsToReceive[i * 2].type)}) \n➡️ ${itemsToReceive[i * 2 + 1].name} (${trimItemType(itemsToReceive[i * 2 + 1].type)}) \n⬅️ ${itemsToGive[i].name} (${trimItemType(itemsToGive[i].type)}) \n`);
-        }
+    // Cross-set trades: each given card goes with 2 received cards of the same border
+    if (crossSetItemCountValid) {
+        ['cardborder_0', 'cardborder_1'].forEach(border => {
+            const give = itemsToGive.filter(item => item.border === border);
+            const receive = itemsToReceive.filter(item => item.border === border);
+            give.forEach((item, i) => addGroup(receive.slice(i * 2, i * 2 + 2), [item]));
+        });
     }
+
+    // Cards in no group: e.g. blocked cards, extra cards the bot gets, or cards of a failed rule
+    const grouped = new Set(tradeGroups.flatMap(g => [...g.receive, ...g.give]));
+    const unpaired = {
+        receive: offer.itemsToReceive.filter(item => !grouped.has(item)),
+        give: offer.itemsToGive.filter(item => !grouped.has(item)),
+    };
 
     const accepted = reasons.length === 0;
     // A clear reason declines the whole offer, also if there are other reasons.
     const autoDecline = reasons.some(reason => reason.clear);
     const errorLines = reasons.map(reason => reason.text);
 
-    return { accepted, autoDecline, reasons, discordLines, errorLines };
+    return { accepted, autoDecline, reasons, tradeGroups, unpaired, errorLines };
 }
 
 // Steam image IDs can contain '/' and similar chars -> convert to a safe file name.
@@ -366,5 +380,6 @@ module.exports = {
     validateOffer,
     itemsToText,
     trimItemType,
+    cardLabel,
     loadImage
 };

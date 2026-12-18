@@ -2,8 +2,8 @@ const { TradeItem } = require('./utils');
 const { buildSetRules } = require('./setRules');
 const {
     cardKey, itemKey, cardNeed, buildNeeds, countByKey, remainingByKey, findWishlistLosses,
-    neededCardsReceived, ruleHints, buildView, targetFromLevel, wishlistTradeMessage,
-    orderBookCost, cardCost, alarmState, priceAlarmMessage, targetFor, goalLevelOf,
+    neededCardsReceived, ruleHints, buildView, targetFromLevel, wishlistTradeEmbed,
+    orderBookCost, cardCost, alarmState, priceAlarmEmbed, targetFor, goalLevelOf,
 } = require('./wishlist');
 
 // Trading card as TradeItem. Market names like Steam: "<appId>-<name>".
@@ -151,8 +151,8 @@ test('targetFromLevel', () => {
     expect(targetFromLevel(1, true)).toBe(0);
 });
 
-test('wishlistTradeMessage lists cards, value and complete sets', () => {
-    const text = wishlistTradeMessage({
+test('wishlistTradeEmbed lists cards, value and complete sets', () => {
+    const embed = wishlistTradeEmbed({
         tradeId: '123',
         partnerName: 'Alice',
         rows: [
@@ -162,11 +162,13 @@ test('wishlistTradeMessage lists cards, value and complete sets', () => {
         completedSets: [{ game: 'Portal 2', foil: false, target: 5 }],
         currency: 'EUR',
     });
-    expect(text).toContain('trade 123 from Alice');
-    expect(text).toContain('2× A (Portal 2): 3/5 → 5/5 (about €0.20)');
-    expect(text).toContain('B (Portal 2, Foil): 0/1 → 1/1');
-    expect(text).toContain('Value: about €0.20 (some prices unknown)');
-    expect(text).toContain('Set complete: Portal 2, target 5 reached.');
+    const field = (name) => embed.fields.find(f => f.name === name)?.value;
+    expect(embed.author.name).toBe('Alice');
+    expect(embed.footer.text).toBe('Trade 123');
+    expect(field('Cards')).toContain('2× A (Portal 2): 3/5 → 5/5 (about €0.20)');
+    expect(field('Cards')).toContain('B (Portal 2, Foil): 0/1 → 1/1');
+    expect(field('Value')).toBe('about €0.20 (some prices unknown)');
+    expect(field('✅ Set complete')).toBe('Portal 2, target 5 reached');
 });
 
 describe('order book costs', () => {
@@ -237,14 +239,17 @@ describe('alarmState', () => {
     });
 });
 
-test('priceAlarmMessage names the set, cost, limit and the buy link', () => {
-    const text = priceAlarmMessage({
+test('priceAlarmEmbed names the set, cost, limit and the buy link', () => {
+    const embed = priceAlarmEmbed({
         game: 'Portal 2', foil: true, cost: 180, costExact: false, remainingCards: 3, alarmPrice: 200,
         multibuyUrl: 'https://steamcommunity.com/market/multibuy?appid=753',
     }, 'EUR');
-    expect(text).toBe('🔔 Price alarm: Portal 2 (Foil)\n'
-        + 'Cost to goal: €1.80+ for 3 cards (limit €2.00).\n'
-        + 'Buy: <https://steamcommunity.com/market/multibuy?appid=753>');
+    expect(embed.title).toBe('🔔 Price alarm: Portal 2 (Foil)');
+    expect(embed.url).toBe('https://steamcommunity.com/market/multibuy?appid=753');
+    expect(embed.fields).toEqual([
+        { name: 'Cost to goal', value: '€1.80+ for 3 cards', inline: true },
+        { name: 'Limit', value: '€2.00', inline: true },
+    ]);
 });
 
 test('targetFor and goalLevelOf', () => {

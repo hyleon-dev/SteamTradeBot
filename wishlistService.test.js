@@ -28,6 +28,9 @@ const orderBook = (sellOrders, currency = 3) => ({
 
 const silentLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
+// All field texts of a Discord embed as one text: "name: value" per field
+const cardsText = (embed) => embed.fields.map(f => `${f.name}: ${f.value}`).join('\n');
+
 // Badge page of the bot with 3 cards: A, B, C
 function badgeHtml(game = 'Portal 2', names = ['A', 'B', 'C']) {
     return `<div class="badge_title">${game} Badge</div>` + names.map((name, i) => `
@@ -105,7 +108,7 @@ function createService({ inventory = [], searchResults = null, inventoryError = 
         })),
         fetchPriceOverview: fetchPrice || (async () => ({ lowest: 7, median: null, volume: null })),
         fetchOrderBook: fetchBook || (async () => orderBook([[9, 1], [10, 9]])),
-        sendDiscord: (text) => discord.push(text),
+        sendDiscord: (embed) => discord.push(embed),
         loadInventoryItems: async () => {
             if (inventoryError) throw new Error(inventoryError);
             return inventory;
@@ -392,41 +395,41 @@ describe('trade marks and messages', () => {
         await expect(service.offerLine([mapSteamItem(steamItem('999', 'X'))])).resolves.toBeNull();
     });
 
-    test('tradeMessage after the trade: progress and set complete', async () => {
+    test('tradeEmbed after the trade: progress and set complete', async () => {
         const { service } = createService();
         await service.addSet({ appId: '620', target: 1 });
         // Inventory after the trade: A (old), B and C (received)
         const inventory = [steamItem('620', 'A', { assetid: 'old' }), steamItem('620', 'B', { assetid: 'n1' }),
             steamItem('620', 'C', { assetid: 'n2' })];
-        const text = service.tradeMessage({
+        const text = cardsText(service.tradeEmbed({
             tradeId: 't1',
             partnerName: 'Bob',
             receivedItems: [mapSteamItem(steamItem('620', 'B')), mapSteamItem(steamItem('620', 'C'))],
             inventoryItems: inventory,
             newAssetIds: new Set(['n1', 'n2']),
-        });
+        }));
         expect(text).toContain('B (Portal 2): 0/1 → 1/1');
         expect(text).toContain('Set complete: Portal 2');
     });
 
-    test('tradeMessage before the inventory has the items: counts are not lowered', async () => {
+    test('tradeEmbed before the inventory has the items: counts are not lowered', async () => {
         const { service } = createService();
         await service.addSet({ appId: '620', target: 2 });
-        const text = service.tradeMessage({
+        const text = cardsText(service.tradeEmbed({
             tradeId: 't2',
             partnerName: 'Bob',
             receivedItems: [mapSteamItem(steamItem('620', 'A'))],
             inventoryItems: [steamItem('620', 'A', { assetid: 'old' })],
             newAssetIds: new Set(['new']),
-        });
+        }));
         expect(text).toContain('A (Portal 2): 1/2 → 2/2');
         expect(text).not.toContain('Set complete');
     });
 
-    test('tradeMessage: no needed card → null', async () => {
+    test('tradeEmbed: no needed card → null', async () => {
         const { service } = createService();
         await service.addSet({ appId: '620', target: 1 });
-        expect(service.tradeMessage({
+        expect(service.tradeEmbed({
             tradeId: 't3', partnerName: 'Bob',
             receivedItems: [mapSteamItem(steamItem('620', 'A'))],
             inventoryItems: [steamItem('620', 'A', { assetid: 'x' }), steamItem('620', 'A', { assetid: 'y' })],
@@ -476,8 +479,9 @@ describe('price alarm', () => {
         store.savePrice('620-C', 3, { lowest: 8, listings: 1, sellOrders: [[8, 1]] }, 1000);
         await expect(service.checkPriceAlarms()).resolves.toBe(1);
         expect(discord).toHaveLength(1);
-        expect(discord[0]).toContain('Price alarm: Portal 2');
-        expect(discord[0]).toContain('Cost to goal: €0.40 for 3 cards (limit €0.40).');
+        expect(discord[0].title).toContain('Price alarm: Portal 2');
+        expect(cardsText(discord[0])).toContain('Cost to goal: €0.40 for 3 cards');
+        expect(cardsText(discord[0])).toContain('Limit: €0.40');
         await expect(service.checkPriceAlarms()).resolves.toBe(0);
 
         // Above the limit, then below again: second message

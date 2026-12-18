@@ -6,10 +6,12 @@ const SteamID = require('steamid');
 const config = require('./config');
 const logger = require('./logger');
 const state = require('./state');
-const { db, logOffer, logMessage, logTrade, getTrade, setManualAction, getSetSizes, saveSetSize } = require('./db');
+const { db, logOffer, logMessage, logTrade, getTrade, setManualAction, setDiscordMessageId, getSetSizes, saveSetSize } = require('./db');
 const { errorCounter, reconnectCounter } = require('./metrics');
 const { startServer } = require('./web/server');
-const { sendDiscordMessage } = require('./discord');
+const { sendDiscordEmbed, sendDiscordNotice, getDiscordEmbed, editDiscordEmbed } = require('./discord');
+const { COLORS } = require('./discordEmbed');
+const { offerEmbed, offerStatus, offerStatusEmbed } = require('./offerMessage');
 const events = require('./events');
 const { mapSteamOffer, validateOffer, itemsToText } = require('./utils');
 const { createLock, CardReservations } = require('./reservations');
@@ -167,7 +169,7 @@ const wishlist = createWishlistService({
     fetchOrderBook: (hash) => fetchOrderBook(hash),
     fetchPriceOverview: (hash, currency) => fetchPriceOverview(hash, currency),
     priceQueue,
-    sendDiscord: (text) => sendDiscordMessage(text),
+    sendDiscord: (embed) => sendDiscordEmbed(embed),
     saveSetSize,
     logger,
 });
@@ -199,16 +201,16 @@ async function notifyWishlistTrade(steamOffer) {
         await new Promise(resolve => setTimeout(resolve, RESERVATION_HOLD_MS));
     }
     const { items } = await getInventoryItems({ maxAgeMs: 0 });
-    const message = wishlist.tradeMessage({
+    const embed = wishlist.tradeEmbed({
         tradeId: steamOffer.id,
         partnerName: getTrade(steamOffer.id)?.partner_name || null,
         receivedItems: offer.itemsToReceive,
         inventoryItems: items,
         newAssetIds,
     });
-    if (message && wishlistStore.markTradeNotified(steamOffer.id)) {
+    if (embed && wishlistStore.markTradeNotified(steamOffer.id)) {
         logger.info(`Wishlist: trade ${steamOffer.id} brought wishlist cards`);
-        sendDiscordMessage(message);
+        sendDiscordEmbed(embed);
     }
 }
 
@@ -283,7 +285,7 @@ steamClient.on('loggedOn', () => {
     wasConnected = true;
     state.set({ loggedOn: true, reconnectAttempts: 0, botSteamId: steamClient.steamID.getSteamID64() });
     logger.info(`Logged into Steam`);
-    sendDiscordMessage("🤖 Beep boop! I'm alive!")
+    sendDiscordNotice('success', "🤖 Beep boop! I'm alive!");
     steamClient.setPersona(SteamUser.EPersonaState.Online);
 });
 
@@ -331,7 +333,7 @@ steamClient.on('disconnected', () => {
     // An own logOn() here throws "Already logged on" and stops the process.
     if (wasConnected) {
         logger.info(`Connection lost, steam-user reconnects automatically`);
-        sendDiscordMessage("🤖 Beep boop! Good night!")
+        sendDiscordNotice('warning', '🤖 Beep boop! Good night!', 'Connection to Steam lost. steam-user reconnects automatically.');
     }
     wasConnected = false;
 });
@@ -397,9 +399,37 @@ manager.on('newOffer', (steamOffer) => {
     handleNewOffer(steamOffer).catch(err => {
         logger.error(`Failed to handle offer ${steamOffer.id}: ${err.stack || err}`);
         errorCounter.inc();
-        sendDiscordMessage(`❌ Error while handling offer ${steamOffer.id}. Please check manually.`);
+        sendDiscordNotice('error', `❌ Error while handling offer ${steamOffer.id}`, 'Please check manually.');
     });
 });
+
+// Discord message ID per offer while the send runs. After the send the ID is in the DB.
+// A state change during the send waits for this promise.
+const pendingOfferMessages = new Map(); // offer ID -> Promise<message ID | null>
+
+function sendOfferMessage(offerId, embed) {
+    const id = String(offerId);
+    const pending = sendDiscordEmbed(embed).then(messageId => {
+        if (messageId) setDiscordMessageId(id, messageId);
+        return messageId;
+    }).finally(() => pendingOfferMessages.delete(id));
+    pendingOfferMessages.set(id, pending);
+}
+
+// Updates the Discord message of an offer when it reached a final state, e.g. the partner canceled it.
+// Offers from before this feature have no message ID. They are skipped.
+async function updateOfferMessage(steamOffer) {
+    const id = String(steamOffer.id);
+    const status = offerStatus(TradeOfferManager.ETradeOfferState[steamOffer.state], getTrade(id));
+    if (!status) return;
+    const messageId = pendingOfferMessages.has(id) ? await pendingOfferMessages.get(id) : getTrade(id)?.discord_message_id;
+    if (!messageId) return;
+    const embed = await getDiscordEmbed(messageId);
+    if (!embed) return;
+    if (await editDiscordEmbed(messageId, offerStatusEmbed(embed, status))) {
+        logger.info(`Discord message of offer ${id} updated: ${status.title}`);
+    }
+}
 
 async function handleNewOffer(steamOffer) {
 
@@ -408,13 +438,8 @@ async function handleNewOffer(steamOffer) {
 
     logger.info(`Start of offer validation for ${steamOffer.id} from ${tradePartner.personaname} (${tradePartner.steamid})`);
 
-    // Local array per offer. Prevents race conditions when multiple offers arrive concurrently.
-    const lines = [];
-    lines.push(`🆕 Offer from ${tradePartner.personaname} received.`);
-    lines.push('\n');
-    lines.push(`➡️ The Bot will receive ${steamOffer.itemsToReceive.length} cards`);
-    lines.push(`⬅️ The Bot will give ${steamOffer.itemsToGive.length} cards`);
-    lines.push('\n');
+    // Notes for the Discord embed. Local per offer, so parallel offers do not mix.
+    const notes = [];
 
     const offer = mapSteamOffer(steamOffer);
     logger.debug(`ItemsToReceive: (${offer.itemsToReceive.length}) ${itemsToText(offer.itemsToReceive)}`);
@@ -438,22 +463,20 @@ async function handleNewOffer(steamOffer) {
     } else {
         result = validateOffer(offer, rules);
     }
-    lines.push(...result.discordLines);
-
     // Wishlist cards in the offer. Only a note, the rules decide.
     try {
         const wishlistLine = await wishlist.offerLine(offer.itemsToReceive);
-        if (wishlistLine) lines.push(wishlistLine);
+        if (wishlistLine) notes.push(wishlistLine);
     } catch (err) {
         logger.warn(`Wishlist: could not check offer ${steamOffer.id}: ${err.message}`);
     }
 
     // Trade hold is only reported. The offer is not declined because of it.
     if (escrow === null) {
-        lines.push('⚠️ Could not check trade hold.');
+        notes.push('⚠️ Could not check trade hold.');
     } else if (escrow.them > 0 || escrow.me > 0) {
         logger.warn(`Offer ${steamOffer.id} has trade hold: partner ${escrow.them} days, bot ${escrow.me} days`);
-        lines.push(`⏳ Trade hold: partner ${escrow.them} days, bot ${escrow.me} days.`);
+        notes.push(`⏳ Trade hold: partner ${escrow.them} days, bot ${escrow.me} days.`);
     }
 
     logger.debug(`Trade will be accepted: ${result.accepted}`);
@@ -480,22 +503,20 @@ async function handleNewOffer(steamOffer) {
     // Web UI reloads the trade list live.
     events.emit('trade', { trade_id: String(steamOffer.id), accepted: result.accepted });
 
+    let outcome;
     if (result.accepted) {
-        lines.push('✅ Trade will be accepted!');
+        outcome = { color: COLORS.success, title: '✅ Trade will be accepted' };
         acceptOffer(steamOffer);
     } else if (autoDeclined) {
         logger.info(`Offer ${steamOffer.id} is a clear case, declining`);
-        lines.push('🚫 Trade will be declined automatically!');
-        lines.push(`Reasons (${reasonLines.length}):`, ...reasonLines);
+        outcome = { color: COLORS.error, title: '🚫 Trade will be declined automatically' };
         declineOffer(steamOffer);
     } else {
         logger.warn(`Can't validate offer ${steamOffer.id}, please check manually`);
-        lines.push('❌ Trade will not be accepted! Please check manually.');
-        lines.push(`Reasons (${reasonLines.length}):`, ...reasonLines);
+        outcome = { color: COLORS.warning, title: '❌ Trade will not be accepted', description: 'Please check manually.' };
     }
 
-    lines.push('---');
-    sendDiscordMessage(lines.join('\n'));
+    sendOfferMessage(steamOffer.id, offerEmbed({ steamOffer, tradePartner, outcome, result, reasonLines, notes }));
     logger.info(`End of offer validation for ${steamOffer.id}`);
 }
 
@@ -504,6 +525,8 @@ manager.on('receivedOfferChanged', (offer) => {
     // Web UI reloads the open offers live.
     events.emit('offer', { trade_id: String(offer.id), state: TradeOfferManager.ETradeOfferState[offer.state] });
     const S = TradeOfferManager.ETradeOfferState;
+    // Discord message shows the final state, e.g. canceled by the partner
+    updateOfferMessage(offer).catch(err => logger.warn(`Could not update Discord message of offer ${offer.id}: ${err.message}`));
     // Cards are in the inventory only in state Accepted. With a trade hold this comes after the hold.
     if (offer.state === S.Accepted) {
         notifyWishlistTrade(offer).catch(err => logger.warn(`Wishlist: notification for offer ${offer.id} failed: ${err.message}`));
@@ -524,7 +547,7 @@ function declineOffer(offer) {
         if (err) {
             logger.error(`Failed to decline offer ${offer.id}: ${err.message}`);
             errorCounter.inc();
-            sendDiscordMessage(`❌ Failed to decline offer ${offer.id}: ${err.message}. Please decline manually.`);
+            sendDiscordNotice('error', `❌ Failed to decline offer ${offer.id}`, `${err.message}\nPlease decline manually.`);
         } else {
             logger.info(`Offer ${offer.id} declined by bot`);
         }
@@ -550,7 +573,7 @@ function confirmOffer(offer, attempt = 0) {
         // Reservation stays. You can still confirm the offer manually.
         logger.error(`Failed to confirm offer ${offer.id} after ${MAX_CONFIRM_ATTEMPTS} attempts: ${err.message}`);
         errorCounter.inc();
-        sendDiscordMessage(`❌ Failed to confirm offer ${offer.id} after ${MAX_CONFIRM_ATTEMPTS} attempts: ${err.message}. Please confirm manually.`);
+        sendDiscordNotice('error', `❌ Failed to confirm offer ${offer.id}`, `${err.message} (after ${MAX_CONFIRM_ATTEMPTS} attempts)\nPlease confirm manually.`);
     });
 }
 
@@ -566,7 +589,7 @@ function acceptOffer(offer, attempt = 0) {
         } else if (err.message === "Not Logged In") {
             if (attempt >= MAX_ACCEPT_ATTEMPTS) {
                 logger.error(`Failed to accept offer ${offer.id} after ${MAX_ACCEPT_ATTEMPTS} attempts`);
-                sendDiscordMessage(`❌ Failed to accept offer ${offer.id} after ${MAX_ACCEPT_ATTEMPTS} session retries.`);
+                sendDiscordNotice('error', `❌ Failed to accept offer ${offer.id}`, `No web session after ${MAX_ACCEPT_ATTEMPTS} retries.`);
                 reservations.release(offer.id);
                 return;
             }
@@ -578,7 +601,7 @@ function acceptOffer(offer, attempt = 0) {
             setTimeout(() => acceptOffer(offer, attempt + 1), 40000);
         } else {
             logger.error(`Failed to accept offer ${offer.id}: ${err.message}`);
-            sendDiscordMessage(`❌ Failed to accept offer ${offer.id}: ${err.message}`);
+            sendDiscordNotice('error', `❌ Failed to accept offer ${offer.id}`, err.message);
             reservations.release(offer.id);
         }
     });
@@ -660,8 +683,8 @@ async function manualAcceptOffer(id) {
     }
     setManualAction(steamOffer.id, 'accepted');
     logger.info(`Offer ${steamOffer.id} accepted manually via web UI`);
-    sendDiscordMessage(`🖐️ Offer ${steamOffer.id} accepted manually via web UI.`);
-    // Result (confirmation, errors) goes to log and Discord like a normal accept.
+    // No own Discord message: the offer message changes when the trade is done.
+    // Errors (confirmation, accept) go to log and Discord like a normal accept.
     acceptOffer(steamOffer);
 }
 
@@ -670,8 +693,8 @@ async function manualDeclineOffer(id) {
     await new Promise((resolve, reject) => steamOffer.decline(err => (err ? reject(err) : resolve())));
     reservations.release(steamOffer.id);
     setManualAction(steamOffer.id, 'declined');
+    // No own Discord message: the offer message changes to "Declined via web UI".
     logger.info(`Offer ${steamOffer.id} declined manually via web UI`);
-    sendDiscordMessage(`🖐️ Offer ${steamOffer.id} declined manually via web UI.`);
 }
 
 // Cards of the bot grouped by set. Short cache: the web UI can reload often.

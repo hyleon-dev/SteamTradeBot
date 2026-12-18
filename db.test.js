@@ -193,7 +193,7 @@ describe('addTradeColumns', () => {
     test('adds missing columns once', () => {
         const mem = new Database(':memory:');
         mem.exec('CREATE TABLE trades (trade_id TEXT PRIMARY KEY, reason TEXT);');
-        expect(addTradeColumns(mem).added).toEqual(['reason_codes', 'auto_declined', 'manual_action', 'manual_at']);
+        expect(addTradeColumns(mem).added).toEqual(['reason_codes', 'auto_declined', 'manual_action', 'manual_at', 'discord_message_id']);
         expect(addTradeColumns(mem).added).toEqual([]);
         mem.close();
     });

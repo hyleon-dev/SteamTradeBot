@@ -132,6 +132,10 @@ function setManualAction(tradeId, action) {
         .run(action, Date.now(), String(tradeId));
 }
 
+function setDiscordMessageId(tradeId, messageId) {
+    db.prepare('UPDATE trades SET discord_message_id = ? WHERE trade_id = ?').run(String(messageId), String(tradeId));
+}
+
 // Counts declined offers per reason code. An offer with the same code twice counts once.
 // from: optional unix ms.
 function getReasonStats({ from } = {}) {
@@ -223,5 +227,5 @@ function getMessages({ limit = 100 } = {}) {
 
 module.exports = {
     db, logOffer, logMessage, logTrade, getTrades, getTrade, getTradeAggregates, getMessages,
-    setManualAction, getReasonStats, getSetSizes, saveSetSize,
+    setManualAction, setDiscordMessageId, getReasonStats, getSetSizes, saveSetSize,
 };

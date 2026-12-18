@@ -4,7 +4,7 @@ const { mapSteamItem } = require('./utils');
 const { parseBadgePage, parseSearchResults, parseSearchPrices, baseCardName, currencyIso } = require('./market');
 const {
     maxTarget, cardKey, itemKey, cardNeed, buildNeeds, countByKey, remainingByKey, neededCardsReceived,
-    ruleHints, buildView, alarmState, targetFromLevel, targetFor, goalLevelOf, wishlistTradeMessage, priceAlarmMessage,
+    ruleHints, buildView, alarmState, targetFromLevel, targetFor, goalLevelOf, wishlistTradeEmbed, priceAlarmEmbed,
 } = require('./wishlist');
 
 // A manual price refresh skips prices younger than this.
@@ -60,7 +60,7 @@ function guessHash(appId, foil, name) {
 //   fetchPriceOverview(hash, currency) -> { lowest, median, volume }: single price, if the market page does not help
 //   priceQueue: PriceQueue. Its runJob must call runPriceJob of this service.
 //     Its onDone should call checkPriceAlarms.
-//   sendDiscord(text): optional, for price alarms
+//   sendDiscord(embed): optional, for price alarms
 //   saveSetSize(appId, size): optional
 //   logger
 function createWishlistService(deps) {
@@ -477,7 +477,7 @@ function createWishlistService(deps) {
             } else if (state === 'reached' && !viewSet.alarmReached) {
                 store.setAlarmReached(viewSet.appId, viewSet.foil, true);
                 logger.info(`Wishlist: price alarm for ${viewSet.game}${viewSet.foil ? ' (foil)' : ''}`);
-                if (deps.sendDiscord) deps.sendDiscord(priceAlarmMessage(viewSet, currencyIso(currency)));
+                if (deps.sendDiscord) deps.sendDiscord(priceAlarmEmbed(viewSet, currencyIso(currency)));
                 sent++;
             }
         });
@@ -545,11 +545,11 @@ function createWishlistService(deps) {
         return `⭐ Bot gets ${count} wishlist card${count === 1 ? '' : 's'}: ${names.join(', ')}`;
     }
 
-    // Discord message for a done trade. null if the trade brought no needed card.
+    // Discord embed for a done trade. null if the trade brought no needed card.
     // receivedItems: mapped items the bot got. inventoryItems: raw bot inventory, loaded after the trade.
     // newAssetIds: Set of the asset IDs of the received items after the trade. null = unknown.
     // If the inventory has one of them, it shows the state after the trade. Else the state before.
-    function tradeMessage({ tradeId, partnerName, receivedItems, inventoryItems, newAssetIds }) {
+    function tradeEmbed({ tradeId, partnerName, receivedItems, inventoryItems, newAssetIds }) {
         const sets = store.listSets();
         const needs = buildNeeds(sets);
         const received = receivedItems.filter(item => item.isTradingCard && needs.has(itemKey(item)));
@@ -576,7 +576,7 @@ function createWishlistService(deps) {
                 (after.get(cardKey(set.app_id, set.foil, card.name)) || 0) >= cardNeed(set.target, card));
         }).map(set => ({ game: set.game, foil: !!set.foil, target: set.target }));
 
-        return wishlistTradeMessage({
+        return wishlistTradeEmbed({
             tradeId,
             partnerName,
             rows: rows.map(({ key, entry, count }) => ({
@@ -593,7 +593,7 @@ function createWishlistService(deps) {
     return {
         addSet, updateGoal, updateOtherCount, updateAlarm, removeSet, summary, getView, refreshPrices, startAutoRefresh,
         runPriceJob, checkPriceAlarms, syncMain, startMainSync, mainSyncStatus,
-        remainingNeeds, markItems, offerHasWishlistCards, offerLine, tradeMessage,
+        remainingNeeds, markItems, offerHasWishlistCards, offerLine, tradeEmbed,
         needs: () => buildNeeds(store.listSets()),
         priceStatus: () => deps.priceQueue.status(),
         listKeys: () => store.listSets().map(set => ({ appId: set.app_id, foil: !!set.foil })),

@@ -854,3 +854,52 @@ describe('Wishlist protection', () => {
         expect(result.accepted).toBe(true);
     });
 });
+
+// ─── Trade groups for the Discord message ────────────────────────────────────
+
+describe('tradeGroups and unpaired', () => {
+    // Names of the cards per group, e.g. [['B1', 'B2'], ['A']]
+    const names = (result) => result.tradeGroups.map(g => [g.receive.map(i => i.name), g.give.map(i => i.name)]);
+
+    test('same-set swap and cross-set 1:2 trades', () => {
+        const result = validateOffer(offer(
+            [card(1, 'cardborder_0', 'S'), card(3, 'cardborder_0', 'A')],
+            [card(1, 'cardborder_0', 'T'), card(2, 'cardborder_0', 'B1'), card(2, 'cardborder_0', 'B2')],
+        ), DEFAULT_CONFIG);
+        expect(names(result)).toEqual([[['T'], ['S']], [['B1', 'B2'], ['A']]]);
+        expect(result.unpaired).toEqual({ receive: [], give: [] });
+    });
+
+    test('cross-set pairs only cards of the same border', () => {
+        const result = validateOffer(offer(
+            [card(3, 'cardborder_1', 'AF'), card(3, 'cardborder_0', 'A')],
+            [card(2, 'cardborder_0', 'N1'), card(2, 'cardborder_1', 'F1'), card(2, 'cardborder_0', 'N2'), card(2, 'cardborder_1', 'F2')],
+        ), DEFAULT_CONFIG);
+        expect(names(result)).toEqual([[['N1', 'N2'], ['A']], [['F1', 'F2'], ['AF']]]);
+    });
+
+    test('extra received cards are unpaired', () => {
+        const result = validateOffer(offer([card(3, 'cardborder_0', 'A')],
+            [card(2, 'cardborder_0', 'B1'), card(2, 'cardborder_0', 'B2'), card(2, 'cardborder_0', 'B3')]), DEFAULT_CONFIG);
+        expect(names(result)).toEqual([[['B1', 'B2'], ['A']]]);
+        expect(result.unpaired.receive.map(i => i.name)).toEqual(['B3']);
+    });
+
+    test('sale card rules make groups of 1:2 and 3:1', () => {
+        const get = validateOffer(offer([card(3, 'cardborder_0', 'A1'), card(3, 'cardborder_0', 'A2')],
+            [card(5, 'cardborder_0', 'Sale')]), { ...DEFAULT_CONFIG, saleMarketFeeAppIdGet: '5' });
+        expect(names(get)).toEqual([[['Sale'], ['A1', 'A2']]]);
+
+        const give = validateOffer(offer([card(7, 'cardborder_0', 'Sale')],
+            [card(2, 'cardborder_0', 'B1'), card(2, 'cardborder_0', 'B2'), card(2, 'cardborder_0', 'B3')]),
+        { ...DEFAULT_CONFIG, saleMarketFeeAppIdGive: ['7'] });
+        expect(names(give)).toEqual([[['B1', 'B2', 'B3'], ['Sale']]]);
+    });
+
+    test('failed ratio: no groups, all cards unpaired', () => {
+        const result = validateOffer(offer([card(3, 'cardborder_0', 'A')], [card(2, 'cardborder_0', 'B')]), DEFAULT_CONFIG);
+        expect(result.tradeGroups).toEqual([]);
+        expect(result.unpaired.receive.map(i => i.name)).toEqual(['B']);
+        expect(result.unpaired.give.map(i => i.name)).toEqual(['A']);
+    });
+});

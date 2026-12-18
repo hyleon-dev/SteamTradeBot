@@ -11,6 +11,7 @@
 //   extra = bot - need (at least 0). The bot has these copies more than the wishlist needs.
 // Cards are matched by app ID, type (normal/foil) and card name without suffix (see market.baseCardName).
 const { baseCardName, multibuyUrl } = require('./market');
+const { COLORS, textFields } = require('./discordEmbed');
 
 const FOIL_BORDER = 'cardborder_1';
 const MAX_LEVEL = { normal: 5, foil: 1 };
@@ -268,11 +269,11 @@ function formatMoney(hundredths, iso) {
     }
 }
 
-// Discord message for wishlist cards received in a done trade.
+// Discord embed for wishlist cards received in a done trade.
 // rows: [{ entry, count, haveBefore, price }]. haveBefore: copies before the trade (bot + main + other).
 // completedSets: [{ game, foil, target }] whose target the trade completed.
-function wishlistTradeMessage({ tradeId, partnerName, rows, completedSets, currency }) {
-    const lines = [`⭐ Wishlist cards received in trade ${tradeId}${partnerName ? ` from ${partnerName}` : ''}:`];
+function wishlistTradeEmbed({ tradeId, partnerName, rows, completedSets, currency }) {
+    const cardLines = [];
     let total = 0;
     let priced = true;
     rows.forEach(({ entry, count, haveBefore, price }) => {
@@ -281,13 +282,19 @@ function wishlistTradeMessage({ tradeId, partnerName, rows, completedSets, curre
         const value = price != null ? ` (about ${formatMoney(price * count, currency)})` : '';
         if (price != null) total += price * count; else priced = false;
         const qty = count > 1 ? `${count}× ` : '';
-        lines.push(`• ${qty}${entry.name} (${entry.game}${foil}): ${haveBefore}/${entry.target} → ${after}/${entry.target}${value}`);
+        cardLines.push(`• ${qty}${entry.name} (${entry.game}${foil}): ${haveBefore}/${entry.target} → ${after}/${entry.target}${value}`);
     });
-    if (total > 0) lines.push(`Value: about ${formatMoney(total, currency)}${priced ? '' : ' (some prices unknown)'}`);
-    completedSets.forEach(set => {
-        lines.push(`✅ Set complete: ${set.game}${set.foil ? ' (Foil)' : ''}, target ${set.target} reached.`);
-    });
-    return lines.join('\n');
+    const fields = textFields('Cards', cardLines);
+    if (total > 0) fields.push({ name: 'Value', value: `about ${formatMoney(total, currency)}${priced ? '' : ' (some prices unknown)'}` });
+    fields.push(...textFields('✅ Set complete', completedSets.map(set =>
+        `${set.game}${set.foil ? ' (Foil)' : ''}, target ${set.target} reached`)));
+    return {
+        color: COLORS.wishlist,
+        title: '⭐ Wishlist cards received',
+        ...(partnerName ? { author: { name: partnerName } } : {}),
+        fields,
+        footer: { text: `Trade ${tradeId}` },
+    };
 }
 
 // State of the price alarm of one view set. Returns 'reached', 'above' or null (no check possible).
@@ -298,21 +305,29 @@ function alarmState(viewSet) {
     return viewSet.cost <= viewSet.alarmPrice ? 'reached' : 'above';
 }
 
-// Discord message of a price alarm. viewSet: from buildView.
-function priceAlarmMessage(viewSet, currency) {
+// Longest link for the embed title. Discord refuses longer URLs.
+const MAX_EMBED_URL = 2000;
+
+// Discord embed of a price alarm. viewSet: from buildView.
+// The title links to the multibuy page of the market, if the link is not too long.
+function priceAlarmEmbed(viewSet, currency) {
     const foil = viewSet.foil ? ' (Foil)' : '';
     const cost = `${formatMoney(viewSet.cost, currency)}${viewSet.costExact ? '' : '+'}`;
-    const lines = [
-        `🔔 Price alarm: ${viewSet.game}${foil}`,
-        `Cost to goal: ${cost} for ${viewSet.remainingCards} card${viewSet.remainingCards === 1 ? '' : 's'} (limit ${formatMoney(viewSet.alarmPrice, currency)}).`,
-    ];
-    // <...> stops the link preview. Discord allows 2000 characters per message.
-    if (viewSet.multibuyUrl && viewSet.multibuyUrl.length < 1700) lines.push(`Buy: <${viewSet.multibuyUrl}>`);
-    return lines.join('\n');
+    const cards = `${viewSet.remainingCards} card${viewSet.remainingCards === 1 ? '' : 's'}`;
+    const url = viewSet.multibuyUrl && viewSet.multibuyUrl.length <= MAX_EMBED_URL ? viewSet.multibuyUrl : null;
+    return {
+        color: COLORS.wishlist,
+        title: `🔔 Price alarm: ${viewSet.game}${foil}`,
+        ...(url ? { url, description: 'Click the title to buy the missing cards.' } : {}),
+        fields: [
+            { name: 'Cost to goal', value: `${cost} for ${cards}`, inline: true },
+            { name: 'Limit', value: formatMoney(viewSet.alarmPrice, currency), inline: true },
+        ],
+    };
 }
 
 module.exports = {
     FOIL_BORDER, maxTarget, cardKey, itemKey, cardNeed, buildNeeds, countByKey, remainingByKey,
     findWishlistLosses, neededCardsReceived, ruleHints, orderBookCost, cardCost, buildView, alarmState,
-    targetFromLevel, targetFor, goalLevelOf, formatMoney, wishlistTradeMessage, priceAlarmMessage,
+    targetFromLevel, targetFor, goalLevelOf, formatMoney, wishlistTradeEmbed, priceAlarmEmbed,
 };

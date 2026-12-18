@@ -45,6 +45,8 @@ const TRADE_COLUMNS = [
   ['auto_declined', 'INTEGER DEFAULT 0'],
   ['manual_action', 'TEXT'],
   ['manual_at', 'INTEGER'],
+  // V 1.5: ID of the Discord message of the offer. The bot edits it when the offer state changes.
+  ['discord_message_id', 'TEXT'],
 ];
 
 function addTradeColumns(db) {
