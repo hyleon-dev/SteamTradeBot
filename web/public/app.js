@@ -14,6 +14,8 @@ async function api(url, opts) {
       const body = await res.json();
       if (body?.error) {
         msg = body.error;
+      } else if (Array.isArray(body?.errors) && body.errors.length) {
+        msg = body.errors.join('. ');
       }
     } catch {
       // no JSON body
@@ -58,6 +60,7 @@ const TAB_LOADERS = {
   offers: () => loadOffers(),
   trades: () => loadTrades(),
   inventory: () => loadInventory(),
+  wishlist: () => loadWishlist(),
   config: () => loadConfig(),
   status: () => loadStatus(),
 };
@@ -161,6 +164,7 @@ const REASON_LABELS = {
   never_get: 'Card of a game the bot never gets',
   never_list: 'Card from a "Never" list (old entry)',
   last_copy: 'Last copy of a protected card',
+  wishlist_protected: 'Card the wishlist still needs',
   inventory_missing: 'Inventory not loaded',
   same_set_give: 'Card given outside of a same-set swap',
   same_set_get: 'Card received outside of a same-set swap',
@@ -264,13 +268,15 @@ const STEAM_IMAGE_URL = 'https://community.akamai.steamstatic.com/economy/image/
 let tradesById = new Map();
 
 // The card name is the alt text. title only adds a hover tooltip for mouse users.
+// item.wishlist: the server marks cards of the wishlist. They get a frame and a note in the name.
 function itemIcon(item) {
-  const name = escapeHtml(item.name || 'Unknown item');
+  const name = escapeHtml((item.name || 'Unknown item') + (item.wishlist ? ' (wishlist)' : ''));
+  const wish = item.wishlist ? ' wish' : '';
   if (!item.image_url) {
     // No image ID: first letter of the name in a frame, instead of a broken image icon
-    return `<span class="thumb-missing" role="img" aria-label="${name}" title="${name}">${escapeHtml((item.name || '?').charAt(0))}</span>`;
+    return `<span class="thumb-missing${wish}" role="img" aria-label="${name}" title="${name}">${escapeHtml((item.name || '?').charAt(0))}</span>`;
   }
-  return `<img src="${STEAM_IMAGE_URL}${encodeURIComponent(item.image_url)}" width="32" height="32" alt="${name}" title="${name}">`;
+  return `<img src="${STEAM_IMAGE_URL}${encodeURIComponent(item.image_url)}" width="32" height="32" alt="${name}" title="${name}"${wish ? ' class="wish"' : ''}>`;
 }
 
 // highlightId: trade_id of a new trade. Its row gets a short highlight.
@@ -348,7 +354,7 @@ function itemCard(item) {
         <div class="card-frame">${cardImg(item.image_url)}</div>
         <figcaption>
             <div class="card-name">${escapeHtml(item.name || '?')}</div>
-            <div class="card-game">${escapeHtml(gameFromType(item.type))}${foil ? ' <span class="badge foil">Foil</span>' : ''}</div>
+            <div class="card-game">${escapeHtml(gameFromType(item.type))}${foil ? ' <span class="badge foil">Foil</span>' : ''}${item.wishlist ? ' <span class="badge wish">Wishlist</span>' : ''}</div>
         </figcaption>
         <div class="card-links">
             ${botSteamId ? `<a class="link-button" href="${escapeHtml(badgeUrl(item, foil))}" target="_blank" rel="noopener noreferrer">Badge</a>` : ''}
@@ -549,7 +555,7 @@ function setProgressHtml(set) {
 
 function setSummaryHtml(set) {
   return `<span class="set-name">${escapeHtml(set.game)}${set.foil ? ' <span class="badge foil">Foil</span>' : ''}
-      ${PROTECTION_BADGES[set.protection] || ''}</span>
+      ${PROTECTION_BADGES[set.protection] || ''}${set.onWishlist ? '<span class="badge wish">Wishlist</span>' : ''}</span>
       ${setProgressHtml(set)}
       <span class="set-dupes">${set.duplicates} duplicate${set.duplicates === 1 ? '' : 's'}</span>`;
 }
@@ -602,6 +608,7 @@ function renderInventory() {
   $('#invList').innerHTML = sets.map(set => `
       <details class="set" data-index="${set.index}" data-app-id="${escapeHtml(set.appId)}">
         <summary>${setSummaryHtml(set)}</summary>
+        <div class="set-actions"></div>
         <div class="card-grid"></div>
       </details>`).join('') || '<p class="empty">No set matches the search and filters.</p>';
   announceInventory(`Loaded ${new Date(invData.loadedAt).toLocaleTimeString('en-GB')}. Showing ${sets.length} of ${invData.sets.length} sets.`);
@@ -770,11 +777,41 @@ $('#invList').addEventListener('toggle', e => {
   const grid = el.querySelector('.card-grid');
   if (!grid.childElementCount) {
     grid.innerHTML = setGridHtml(set);
+    el.querySelector('.set-actions').innerHTML = setActionsHtml(set);
   }
   if (!set.setSize) {
     loadSetSize(set.appId);
   }
 }, true);
+
+// Actions above the cards of an open set
+function setActionsHtml(set) {
+  return set.onWishlist
+      ? '<span class="pill" data-tone="ok">On the wishlist</span>'
+      : '<button type="button" data-action="wishlist">Add to wishlist</button>';
+}
+
+$('#invList').addEventListener('click', async e => {
+  const button = e.target.closest('button[data-action="wishlist"]');
+  if (!button) {
+    return;
+  }
+  const el = button.closest('details.set');
+  const set = invData.sets[Number(el.dataset.index)];
+  button.disabled = true;
+  try {
+    const {set: added} = await post('/api/wishlist', {appId: set.appId, foil: set.foil});
+    set.onWishlist = true;
+    el.querySelector('summary').innerHTML = setSummaryHtml(set);
+    el.querySelector('.set-actions').innerHTML = setActionsHtml(set);
+    clearTimeout(invMsgTimer);
+    $('#invMsg').textContent = `${added.game}${set.foil ? ' (foil)' : ''} is on the wishlist now. Goal level ${added.goalLevel}, still ${added.target} set${added.target === 1 ? '' : 's'}.`;
+  } catch (err) {
+    button.disabled = false;
+    clearTimeout(invMsgTimer);
+    $('#invMsg').textContent = `Could not add the set: ${err.message}`;
+  }
+});
 
 $('#invSearch').addEventListener('input', () => invData && renderInventory());
 $('#invProtected').addEventListener('change', () => invData && renderInventory());
@@ -788,6 +825,350 @@ $('#reloadInventory').addEventListener('click', () => {
   loadInventory(true);
 });
 
+// ---- Wishlist ----
+let wishData = null;
+// Keys of open sets. They stay open after a reload.
+const wishOpen = new Set();
+
+const wishKey = (set) => `${set.appId}_${set.foil ? 1 : 0}`;
+const wishPath = (set) => `/api/wishlist/${encodeURIComponent(set.appId)}/${set.foil ? 1 : 0}`;
+
+// Request with another method than GET/POST. Write requests send JSON (CSRF guard).
+function send(method, url, body = {}) {
+  return api(url, {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+}
+
+// Prices come in hundredths of the currency unit
+function money(hundredths) {
+  if (hundredths == null) {
+    return '—';
+  }
+  try {
+    return new Intl.NumberFormat('en-GB', {style: 'currency', currency: wishData?.currency || 'EUR'}).format(hundredths / 100);
+  } catch {
+    return (hundredths / 100).toFixed(2);
+  }
+}
+
+// "+" marks a lower limit: some prices are missing, or a cost is not from the order book
+const moneyAtLeast = (hundredths, lowerLimit) => `${money(hundredths)}${lowerLimit ? '+' : ''}`;
+const setCostHtml = (set) => (set.remainingCards === 0 ? '—' : moneyAtLeast(set.cost, set.costMissing || !set.costExact));
+
+// Cost of the copies still needed. Exact with the order book, else a lower limit (+).
+function wishCostHtml(card) {
+  if (card.remaining === 0) {
+    return '—';
+  }
+  if (card.cost == null) {
+    return card.short ? 'none listed' : '?';
+  }
+  const text = moneyAtLeast(card.cost, !card.costExact);
+  const listed = card.remaining - card.short;
+  return card.short ? `${text} <span class="badge">only ${listed} listed</span>` : text;
+}
+
+function cardMarketUrl(hash) {
+  return `https://steamcommunity.com/market/listings/753/${encodeURIComponent(hash)}`;
+}
+
+function wishProgressHtml(set) {
+  const label = `${set.have} of ${set.total} cards`;
+  return `<span class="set-progress"><progress max="${Math.max(1, set.total)}" value="${set.have}" aria-label="Progress to target: ${label}"></progress>
+      ${set.have} / ${set.total}${set.complete ? ' <span class="pill" data-tone="ok">Goal reached</span>' : ''}</span>`;
+}
+
+function wishSummaryHtml(set) {
+  const conflict = set.hints.length ? '<span class="badge never">Rule conflict</span>' : '';
+  const cost = setCostHtml(set);
+  const alarm = set.alarmReached ? '<span class="badge hot">Below price limit</span>' : '';
+  return `<span class="set-name">${escapeHtml(set.game)}${set.foil ? ' <span class="badge foil">Foil</span>' : ''}${conflict}${alarm}</span>
+      ${wishProgressHtml(set)}
+      <span class="set-cost"><span class="visually-hidden">Cost to goal: </span>${cost}</span>`;
+}
+
+function wishCardRow(set, card, index) {
+  const priceTitle = card.price_at ? `Price from ${new Date(card.price_at).toLocaleString('en-GB')}` : 'Price not loaded yet';
+  const price = card.price != null ? money(card.price) : card.price_at ? 'no offer' : 'loading…';
+  const guessed = card.hash_verified ? ''
+      : ' <span class="badge" title="Market name is guessed. The bot checks it when it owns this card.">guessed</span>';
+  const img = card.image_url
+      ? `<img src="${STEAM_IMAGE_URL}${encodeURIComponent(card.image_url)}" width="32" height="38" alt="" loading="lazy">` : '';
+  const cost = wishCostHtml(card);
+  const extra = card.extra == null ? '?' : card.extra || '—';
+  const inputId = `wish-other-${wishKey(set)}-${index}`;
+  return `<tr${card.remaining === 0 ? ' class="done"' : ''}>
+      <th scope="row"><span class="wish-card">${img}<a href="${escapeHtml(cardMarketUrl(card.market_hash_name))}" target="_blank" rel="noopener noreferrer">${escapeHtml(card.name)}</a>${guessed}</span></th>
+      <td class="num">${card.bot ?? '?'}</td>
+      <td class="num">${card.main}</td>
+      <td class="num"><label class="visually-hidden" for="${inputId}">${escapeHtml(card.name)}: copies on other accounts</label>
+        <input type="number" id="${inputId}" min="0" max="1000" step="1" value="${card.other}" data-field="other" data-name="${escapeHtml(card.name)}"></td>
+      <td class="num">${card.remaining}</td>
+      <td class="num">${extra}</td>
+      <td class="num" title="${escapeHtml(priceTitle)}">${price}</td>
+      <td class="num">${cost}</td>
+    </tr>`;
+}
+
+function wishBodyHtml(set) {
+  const key = wishKey(set);
+  const hints = set.hints.map(h => `<li>${escapeHtml(h.text)}</li>`).join('');
+  const main = set.mainImportedAt
+      ? `Main account: level ${set.mainLevel ?? 0}, loaded ${new Date(set.mainImportedAt).toLocaleString('en-GB')}.`
+      : 'Main account: not loaded yet, level counts as 0.';
+  const stillWanted = `Still ${set.target} set${set.target === 1 ? '' : 's'} to the goal.`;
+  const buy = set.multibuyUrl
+      ? `<a class="link-button" href="${escapeHtml(set.multibuyUrl)}" target="_blank" rel="noopener noreferrer">Buy ${set.remainingCards} missing card${set.remainingCards === 1 ? '' : 's'}</a>`
+      : '';
+  const alarmValue = set.alarmPrice == null ? '' : (set.alarmPrice / 100).toFixed(2);
+  const alarmState = set.alarmPrice == null ? 'Empty: no alarm.'
+      : set.alarmReached ? 'The cost is at or below the limit now. The next message comes after it went above the limit again.'
+          : 'The cost is above the limit now.';
+  const extra = set.extraCards
+      ? `<tr><th scope="row" colspan="7">Extra cards in the bot (more than needed)</th><td class="num">${set.extraCards} · ${moneyAtLeast(set.extraValue, set.extraValueMissing)}</td></tr>`
+      : '';
+  return `
+    ${hints ? `<ul class="reason-list wish-hints">${hints}</ul>` : ''}
+    <div class="wish-tools">
+      <span class="wish-target">
+        <label for="wish-goal-${key}">Goal level</label>
+        <input type="number" id="wish-goal-${key}" min="0" max="${set.maxTarget}" step="1" value="${set.goalLevel}" data-field="goal" aria-describedby="wish-goal-hint-${key}">
+      </span>
+      <span class="wish-target">
+        <label for="wish-alarm-${key}">Price alarm (${escapeHtml(wishData?.currency || '')})</label>
+        <input type="number" class="wide" id="wish-alarm-${key}" min="0.01" max="100000" step="0.01" inputmode="decimal" value="${alarmValue}" placeholder="off" data-field="alarm" aria-describedby="wish-alarm-hint-${key}">
+      </span>
+      ${buy}
+      <button type="button" data-action="prices">Refresh prices</button>
+      <button type="button" data-action="remove" class="danger">Remove</button>
+    </div>
+    <p class="hint" id="wish-goal-hint-${key}">Goal level: the badge level you want, max ${set.maxTarget}. ${escapeHtml(main)} ${stillWanted}</p>
+    <p class="hint" id="wish-alarm-hint-${key}">Price alarm: Discord message when the cost to the goal falls to this value or below. ${alarmState}</p>
+    <div class="table-wrap" role="region" aria-label="Cards of ${escapeHtml(set.game)}" tabindex="0">
+      <table class="wish-table">
+        <thead><tr>
+          <th scope="col">Card</th><th scope="col" class="num">Bot</th><th scope="col" class="num">Main</th>
+          <th scope="col" class="num">Other</th><th scope="col" class="num">Still needed</th>
+          <th scope="col" class="num"><abbr title="Copies the bot has more than the wishlist needs. The bot can trade them.">Extra</abbr></th>
+          <th scope="col" class="num">Lowest price</th><th scope="col" class="num">Cost</th>
+        </tr></thead>
+        <tbody>${set.cards.map((card, i) => wishCardRow(set, card, i)).join('')}</tbody>
+        <tfoot>
+          <tr><th scope="row" colspan="7">1 full set</th><td class="num">${moneyAtLeast(set.setPrice, set.setPriceMissing)}</td></tr>
+          <tr><th scope="row" colspan="7">Cost to goal</th><td class="num">${setCostHtml(set)}</td></tr>
+          ${extra}
+        </tfoot>
+      </table>
+    </div>`;
+}
+
+function renderPriceState(queue) {
+  const box = $('#wishPriceState');
+  if (!queue || (!queue.running && queue.pending === 0)) {
+    box.hidden = true;
+    return;
+  }
+  const done = queue.done + queue.failed;
+  box.hidden = false;
+  $('#wishPriceProgress').max = Math.max(1, queue.total);
+  $('#wishPriceProgress').value = done;
+  const pause = queue.pausedUntil
+      ? ` Steam limits requests, pause until ${new Date(queue.pausedUntil).toLocaleTimeString('en-GB')}.` : '';
+  // One request loads the prices of all cards of a game. Cards the market search does not show need one request each.
+  $('#wishPriceText').textContent = `Loading prices: request ${done} of ${queue.total}${queue.failed ? `, ${queue.failed} failed` : ''}.${pause}`;
+}
+
+// State of the main account load: off, running, or the time of the last load
+function renderMainState(state) {
+  const box = $('#wishMainState');
+  if (!state) {
+    box.textContent = '';
+  } else if (!state.configured) {
+    box.textContent = 'Main account: set STEAM_MAIN_ACCOUNT in Config. Then the bot loads its badge levels and cards.';
+  } else if (state.running) {
+    box.textContent = `Loading main account: set ${state.done} of ${state.total}…`;
+  } else if (state.lastRunAt) {
+    const failed = state.failed ? ` ${state.failed} of ${state.total} failed. Last error: ${state.lastError}` : '';
+    box.textContent = `Main account loaded ${new Date(state.lastRunAt).toLocaleString('en-GB')}. Next load in 12 hours.${failed}`;
+  } else {
+    box.textContent = 'Main account: the bot loads it 2 minutes after the start and then every 12 hours.';
+  }
+  $('#wishSyncMain').disabled = !state?.configured || !!state?.running;
+}
+
+function renderWishlist() {
+  const {sets, totals} = wishData;
+  $('#wishSummary').innerHTML = [
+    tile(formatNumber(totals.sets), 'Sets'),
+    tile(formatNumber(totals.remainingCards), 'Cards still needed'),
+    tile(totals.remainingCards === 0 ? '—' : moneyAtLeast(totals.cost, totals.costMissing || !totals.costExact), 'Cost to goals'),
+    tile(formatNumber(totals.completeSets), 'Goals reached'),
+    tile(totals.extraCards == null ? '?' : formatNumber(totals.extraCards), 'Extra cards in the bot'),
+  ].join('');
+  $('#wishList').innerHTML = sets.map(set => `
+      <details class="set wish-set" data-key="${wishKey(set)}"${wishOpen.has(wishKey(set)) ? ' open' : ''}>
+        <summary>${wishSummaryHtml(set)}</summary>
+        <div class="wish-body">${wishBodyHtml(set)}</div>
+      </details>`).join('')
+      || '<p class="empty">No sets on the wishlist. Add one with its App ID, from the Inventory tab, or with the userscript on Steam pages.</p>';
+  renderPriceState(wishData.priceQueue);
+  renderMainState(wishData.mainSync);
+}
+
+function wishSetOf(el) {
+  const key = el.closest('details.wish-set')?.dataset.key;
+  return wishData?.sets.find(set => wishKey(set) === key) || null;
+}
+
+async function loadWishlist() {
+  $('#wishLoading').hidden = false;
+  try {
+    wishData = await api('/api/wishlist');
+  } catch (err) {
+    $('#wishMsg').textContent = 'Error: ' + err.message;
+    return;
+  } finally {
+    $('#wishLoading').hidden = true;
+  }
+  renderWishlist();
+  if (wishData.inventoryError) {
+    $('#wishMsg').textContent = `Bot inventory not loaded (${wishData.inventoryError}). The column "Bot" is unknown.`;
+  }
+}
+
+$('#wishList').addEventListener('toggle', e => {
+  const el = e.target;
+  if (el.matches('details.wish-set')) {
+    if (el.open) {
+      wishOpen.add(el.dataset.key);
+    } else {
+      wishOpen.delete(el.dataset.key);
+    }
+  }
+}, true);
+
+$('#wishAddForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const appId = $('#wishAppId').value.trim();
+  const foil = $('#wishFoil').checked;
+  $('#wishAdd').disabled = true;
+  $('#wishMsg').textContent = '';
+  try {
+    const {status, set} = await post('/api/wishlist', {appId, foil});
+    $('#wishMsg').textContent = status === 'exists'
+        ? `${set.game} is on the wishlist already.`
+        : `${set.game}${set.foil ? ' (foil)' : ''} added with ${set.cards} cards. Prices load in the background.`;
+    $('#wishAppId').value = '';
+    wishOpen.add(`${set.appId}_${set.foil ? 1 : 0}`);
+    await loadWishlist();
+  } catch (err) {
+    $('#wishMsg').textContent = `Could not add the set: ${err.message}`;
+  } finally {
+    $('#wishAdd').disabled = false;
+  }
+});
+
+async function refreshWishPrices(body) {
+  try {
+    const {queued, priceQueue} = await post('/api/wishlist/prices/refresh', body);
+    renderPriceState(priceQueue);
+    $('#wishMsg').textContent = queued
+        ? `Prices of ${queued} card${queued === 1 ? '' : 's'} queued.`
+        : 'All prices are younger than 5 minutes or already queued.';
+  } catch (err) {
+    $('#wishMsg').textContent = `Could not refresh prices: ${err.message}`;
+  }
+}
+
+$('#wishRefreshPrices').addEventListener('click', () => refreshWishPrices({}));
+$('#wishSyncMain').addEventListener('click', async () => {
+  try {
+    renderMainState(await post('/api/wishlist/main/sync', {}));
+  } catch (err) {
+    $('#wishMsg').textContent = `Could not load the main account: ${err.message}`;
+  }
+});
+$('#reloadWishlist').addEventListener('click', () => loadWishlist());
+
+// Number fields save on change (Enter or leaving the field)
+$('#wishList').addEventListener('change', async e => {
+  const input = e.target.closest('input[data-field]');
+  const set = input && wishSetOf(input);
+  if (!set) {
+    return;
+  }
+  if (!input.checkValidity()) {
+    input.reportValidity();
+    return;
+  }
+  try {
+    if (input.dataset.field === 'goal') {
+      await send('PATCH', wishPath(set), {goalLevel: Number(input.value)});
+    } else if (input.dataset.field === 'alarm') {
+      const {alarmReached} = await send('PATCH', `${wishPath(set)}/alarm`, {limit: input.value === '' ? null : Number(input.value)});
+      $('#wishMsg').textContent = input.value === '' ? `Price alarm for ${set.game} is off.`
+          : alarmReached ? `Price alarm for ${set.game} saved. The cost is below the limit now, so the first message comes after it went above the limit again.`
+              : `Price alarm for ${set.game} saved.`;
+    } else {
+      await send('PATCH', `${wishPath(set)}/cards`, {name: input.dataset.name, other: Number(input.value)});
+    }
+    await loadWishlist();
+  } catch (err) {
+    $('#wishMsg').textContent = `Could not save: ${err.message}`;
+  }
+});
+
+$('#wishList').addEventListener('click', async e => {
+  const button = e.target.closest('button[data-action]');
+  const set = button && wishSetOf(button);
+  if (!set) {
+    return;
+  }
+  if (button.dataset.action === 'prices') {
+    refreshWishPrices({appId: set.appId, foil: set.foil});
+    return;
+  }
+  if (button.dataset.action === 'remove') {
+    const ok = await confirmAction('Remove set?', `${set.game}${set.foil ? ' (foil)' : ''} and its counts for other accounts are removed from the wishlist.`, 'Remove', {danger: true});
+    if (!ok) {
+      return;
+    }
+    try {
+      await send('DELETE', wishPath(set));
+      wishOpen.delete(wishKey(set));
+      $('#wishMsg').textContent = `${set.game} removed.`;
+      await loadWishlist();
+    } catch (err) {
+      $('#wishMsg').textContent = `Could not remove the set: ${err.message}`;
+    }
+  }
+});
+
+// Price queue progress (server event). New prices show when a batch is done,
+// and at most every 15 s during a batch. No reload while a field in the list has focus.
+let wishPricesShownAt = 0;
+function onWishlistEvent(data) {
+  if (activePanelId() !== 'wishlist') {
+    return;
+  }
+  if (data.type === 'main') {
+    renderMainState(data);
+    if (!data.running) {
+      loadWishlist().catch(err => console.error('Wishlist reload failed', err));
+    }
+    return;
+  }
+  if (data.type !== 'prices') {
+    return;
+  }
+  renderPriceState(data);
+  const busy = $('#wishList').contains(document.activeElement) && document.activeElement.matches('input');
+  const finished = !data.running && data.pending === 0;
+  if (!busy && (finished || Date.now() - wishPricesShownAt > 15000)) {
+    wishPricesShownAt = Date.now();
+    loadWishlist().catch(err => console.error('Wishlist reload failed', err));
+  }
+}
+
 // ---- Live updates ----
 // Server pushes an event for each new trade (accepted or declined).
 // Reload only the open tab. Other tabs load fresh data on tab switch.
@@ -795,7 +1176,8 @@ function reloadActiveView(highlightId) {
   const active = activePanelId();
   const load = active === 'trades' ? loadTrades(highlightId)
       : active === 'dashboard' ? loadDashboard()
-          : active === 'offers' ? loadOffers() : null;
+          : active === 'offers' ? loadOffers()
+              : active === 'wishlist' ? loadWishlist() : null;
   load?.catch(err => console.error('Live reload failed', err));
   // The tab badge shows the count also when another tab is open.
   if (active !== 'offers') {
@@ -818,6 +1200,8 @@ liveEvents.addEventListener('trade', (e) => {
   const {trade_id} = JSON.parse(e.data);
   reloadActiveView(trade_id);
 });
+// Wishlist price queue progress
+liveEvents.addEventListener('wishlist', (e) => onWishlistEvent(JSON.parse(e.data)));
 // Offer state changed on Steam (accepted, declined, canceled, ...)
 liveEvents.addEventListener('offer', () => reloadActiveView());
 // After a reconnect (e.g. bot restart) events can be missed. Reload once.
@@ -854,6 +1238,10 @@ const LABELS = {
   give_only_duplicates_app_ids: 'Give only duplicates',
   auto_decline_clear_cases: 'Auto decline clear cases',
   ignore_messages_from: 'Ignore messages from',
+  market_currency: 'Market currency',
+  wishlist_protect_cards: 'Protect wishlist cards',
+  discord_notify_wishlist_cards: 'Discord message for wishlist cards',
+  wishlist_api_token: 'Wishlist API token (userscript)',
   web_ui_enabled: 'Web UI enabled',
   web_host: 'Web Host',
   web_auth_token: 'Web Auth Token',
@@ -876,6 +1264,12 @@ const HINTS = {
   auto_decline_clear_cases: 'Bot declines clear cases by itself: it would give a non-card item, a card of a game it never gives, '
       + 'or only last copies of protected cards in an N:N offer. Other declined offers stay open for a manual check.',
   ignore_messages_from: 'SteamID64s. Chat messages from them are not forwarded and get no reply.',
+  market_currency: 'Currency of the market prices. "auto" uses the wallet currency of the bot. Without a wallet: EUR.',
+  wishlist_protect_cards: 'The bot does not give a card if it then has fewer copies than the wishlist needs. '
+      + 'Also in same-set swaps. Such offers stay open for your decision.',
+  discord_notify_wishlist_cards: 'One extra message per done trade that brings cards the wishlist still needs. '
+      + 'With a trade hold, the message comes after the hold.',
+  wishlist_api_token: 'Token for the userscript (API /ext/wishlist). At least 16 characters, e.g. a random password. Empty: the API is off.',
 };
 
 // Config groups by topic. Fields without a group go to "Other".
@@ -913,6 +1307,11 @@ const CONFIG_GROUPS = [
     full: true,
     keys: ['sale_cards_give_1_for_3_app_ids', 'sale_card_get_1_for_2_app_id',
       'auto_decline_clear_cases', 'ignore_messages_from']
+  },
+  {
+    title: 'Wishlist',
+    full: true,
+    keys: ['wishlist_protect_cards', 'discord_notify_wishlist_cards', 'market_currency', 'wishlist_api_token'],
   },
   {
     title: 'Steam',
@@ -1104,7 +1503,12 @@ function fieldRow(f, showBadge) {
         ? 'checked' : ''}> ${label}${badge}</label>${hint}</div>`;
   }
   let input;
-  if (f.secret) {
+  if (f.options) {
+    // Fixed values (e.g. currency). Keep an unknown stored value selectable.
+    const values = f.options.includes(f.value) ? f.options : [f.value, ...f.options];
+    input = `<select id="${id}" name="${f.key}"${describedBy}>${values.map(v =>
+        `<option value="${escapeHtml(String(v))}"${v === f.value ? ' selected' : ''}>${escapeHtml(String(v))}</option>`).join('')}</select>`;
+  } else if (f.secret) {
     input = `<input type="password" id="${id}" name="${f.key}"${describedBy} autocomplete="new-password" placeholder="${f.isSet
         ? '•••••• (set)' : 'not set'}">`;
   } else {

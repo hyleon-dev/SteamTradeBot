@@ -1,6 +1,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const logger = require('./logger');
+const { findWishlistLosses, itemKey } = require('./wishlist');
 
 // Local folder for cached images
 const CACHE_DIR = path.join(__dirname, 'image_cache');
@@ -115,8 +116,9 @@ function findLastCopies(offer, duplicatesOnlyIds, ownedCounts) {
 
 // Checks all rules. Does not stop at the first problem.
 // setRules: from setRules.buildSetRules.
+// wishlistNeeds: from wishlist.buildNeeds. null = wishlist protection is off.
 // reasons: [{ code, text, clear }]. clear = bot can decline without a manual check.
-function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAppIdGive, ownedCounts = null }) {
+function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAppIdGive, ownedCounts = null, wishlistNeeds = null }) {
     const reasons = [];
     const discordLines = [];
     const addReason = (code, text, clear = false) => reasons.push({ code, text: `🔴 ${text}`, clear });
@@ -156,6 +158,21 @@ function validateOffer(offer, { setRules, saleMarketFeeAppIdGet, saleMarketFeeAp
             return `${cardLabel(item)}: has ${ownedCounts.get(name) || 0}, gives ${givenByName.get(name)}${back}`;
         });
         addReason('last_copy', `Bot would give its last copy of protected cards: ${details.join('; ')}`, isEvenSwap && allGivenBlocked);
+    }
+
+    // Wishlist: the bot keeps the copies the wishlist still needs. Never a clear case.
+    if (wishlistNeeds && wishlistNeeds.size > 0) {
+        const losses = findWishlistLosses(itemsToGive, itemsToReceive, wishlistNeeds, ownedCounts);
+        if (losses === null) {
+            const wanted = itemsToGive.filter(item => (wishlistNeeds.get(itemKey(item))?.need || 0) > 0);
+            addReason('inventory_missing', `Bot inventory could not be loaded. Cannot check these wishlist cards: ${formatCards(wanted)}`);
+        } else if (losses.length > 0) {
+            const details = losses.map(({ item, owned, given, received, need }) => {
+                const back = received ? `, gets back ${received}` : '';
+                return `${cardLabel(item)}: has ${owned}, gives ${given}${back}, wishlist needs ${need}`;
+            });
+            addReason('wishlist_protected', `Bot would give cards it still needs for the wishlist: ${details.join('; ')}`);
+        }
     }
 
     // Cards the bot may not give or get in any trade kind. They are not checked further.

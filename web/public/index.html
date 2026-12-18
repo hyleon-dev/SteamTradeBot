@@ -26,6 +26,7 @@
     <button type="button" class="tab" role="tab" id="tab-offers" data-tab="offers" aria-selected="false">Open offers <span id="offersCount" class="tab-count" hidden></span></button>
     <button type="button" class="tab" role="tab" id="tab-trades" data-tab="trades" aria-selected="false">Trades</button>
     <button type="button" class="tab" role="tab" id="tab-inventory" data-tab="inventory" aria-selected="false">Inventory</button>
+    <button type="button" class="tab" role="tab" id="tab-wishlist" data-tab="wishlist" aria-selected="false">Wishlist</button>
     <button type="button" class="tab" role="tab" id="tab-config" data-tab="config" aria-selected="false">Config</button>
     <button type="button" class="tab" role="tab" id="tab-status" data-tab="status" aria-selected="false">Status</button>
   </div>
@@ -135,6 +136,48 @@
     </div>
     <div id="invSummary" class="ledger"></div>
     <div id="invList" class="set-list" aria-label="Card sets"></div>
+  </section>
+
+  <section id="wishlist" class="panel" role="tabpanel" aria-labelledby="tab-wishlist" hidden>
+    <!-- Add form. The App ID is the number in the Steam store URL. -->
+    <form id="wishAddForm" class="controls">
+      <label for="wishAppId">App ID</label>
+      <input type="text" id="wishAppId" inputmode="numeric" pattern="\d{1,10}" required autocomplete="off"
+             autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="e.g. 440" aria-describedby="wishAddHint">
+      <span class="check"><input type="checkbox" id="wishFoil"><label for="wishFoil">Foil</label></span>
+      <button type="submit" class="primary" id="wishAdd">Add set</button>
+      <button type="button" id="wishRefreshPrices">Refresh prices</button>
+      <button type="button" id="wishSyncMain">Load main account</button>
+      <button type="button" id="reloadWishlist">Refresh</button>
+      <progress id="wishLoading" aria-label="Loading wishlist" hidden></progress>
+    </form>
+    <p id="wishMsg" class="hint" role="status"></p>
+    <p class="hint" id="wishMainState" role="status"></p>
+    <p class="hint" id="wishAddHint">Sets you collect. Sets still wanted = goal level − badge level on the main account.
+      Per card: still needed = sets still wanted − on main − on other accounts − in the bot inventory.
+      The bot loads the main account from its badge pages. "Other" is only yours: no load changes it.
+      Costs come from the order book of the Steam market, so they are exact. A cost with "+" is a lower limit: it has only the lowest price.
+      Prices load in the background, one request after the other. They refresh every 12 hours.</p>
+    <!-- Progress is visual only, the result goes to #wishMsg -->
+    <div class="size-loader" id="wishPriceState" hidden>
+      <progress id="wishPriceProgress" value="0" max="1" aria-label="Prices loaded"></progress>
+      <span id="wishPriceText" class="hint"></span>
+    </div>
+    <div id="wishSummary" class="ledger"></div>
+    <div id="wishList" class="set-list" aria-label="Wishlist sets"></div>
+
+    <details class="userscript-help">
+      <summary>Add sets from Steam pages (userscript)</summary>
+      <ol>
+        <li>Set <code>WISHLIST_API_TOKEN</code> in the Config tab (at least 16 characters, e.g. a random password).</li>
+        <li>Install <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">Tampermonkey</a> in your browser.</li>
+        <li>Open the <a id="userscriptLink" href="/userscript/steam-wishlist.user.js">userscript</a>. Tampermonkey asks to install it.</li>
+        <li>On a Steam page, open the Tampermonkey menu and select <q>Set bot token</q>. Enter the token.</li>
+      </ol>
+      <p class="hint">The script adds a button to store pages, badge pages and the badge overview.
+        On your own badge page it also sends your badge level and your cards ("on main").
+        This works only when you are signed in to Steam with the main account (<code>STEAM_MAIN_ACCOUNT</code>).</p>
+    </details>
   </section>
 
   <section id="config" class="panel" role="tabpanel" aria-labelledby="tab-config" hidden>

@@ -1,8 +1,17 @@
 const express = require('express');
 const config = require('../../config');
 const logger = require('../../logger');
+const {currencyCode, currencyList} = require('../../market');
 
 const router = express.Router();
+
+// The token of the external wishlist API is stored in a userscript. A long random value is safe.
+const MIN_API_TOKEN_LENGTH = 16;
+
+// Fields with a fixed set of values. The web UI shows a select for them.
+const FIELD_OPTIONS = {
+  market_currency: () => ['auto', ...currencyList()],
+};
 
 const isIdList = (value) => {
   const arr = Array.isArray(value) ? value : String(value).split(',');
@@ -37,6 +46,13 @@ function validate(partial) {
     if (key === 'port' && value && !/^\d+$/.test(String(value))) {
       errors.push('port must be numeric');
     }
+    if (key === 'market_currency' && value && String(value).toLowerCase() !== 'auto'
+        && !currencyCode(value)) {
+      errors.push('market_currency must be "auto" or a currency code like EUR');
+    }
+    if (key === 'wishlist_api_token' && value && String(value).length < MIN_API_TOKEN_LENGTH) {
+      errors.push(`wishlist_api_token must have at least ${MIN_API_TOKEN_LENGTH} characters`);
+    }
   }
   return errors;
 }
@@ -56,7 +72,8 @@ router.get('/', (req, res) => {
       key: f.key,
       secret: false,
       restartRequired: f.restartRequired,
-      value: f.value
+      value: f.value,
+      ...(FIELD_OPTIONS[f.key] ? {options: FIELD_OPTIONS[f.key]()} : {}),
     };
   });
   res.json({fields});

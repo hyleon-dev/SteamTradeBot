@@ -23,14 +23,20 @@ router.get('/', (req, res) => {
   const onOffer = (data) => {
     res.write(`event: offer\ndata: ${JSON.stringify(data)}\n\n`);
   };
+  // Progress of the wishlist price queue
+  const onWishlist = (data) => {
+    res.write(`event: wishlist\ndata: ${JSON.stringify(data)}\n\n`);
+  };
   const ping = setInterval(() => res.write(': ping\n\n'), PING_MS);
 
   events.on('trade', onTrade);
   events.on('offer', onOffer);
+  events.on('wishlist', onWishlist);
   req.on('close', () => {
     clearInterval(ping);
     events.off('trade', onTrade);
     events.off('offer', onOffer);
+    events.off('wishlist', onWishlist);
   });
 });
 

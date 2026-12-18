@@ -13,41 +13,54 @@ const imagesRoutes = require('./routes/images');
 const eventsRoutes = require('./routes/events');
 const offersRoutes = require('./routes/offers');
 const inventoryRoutes = require('./routes/inventory');
+const {router: wishlistRoutes} = require('./routes/wishlist');
+const extRoutes = require('./routes/ext');
+const userscriptRoutes = require('./routes/userscript');
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-// Lockout after too many wrong passwords from one IP.
+// Lockout after too many wrong passwords or tokens from one IP.
 const MAX_FAILED_LOGINS = 10;
 const LOCKOUT_MS = 15 * 60 * 1000;
-const failedLogins = new Map(); // ip -> { count, resetAt }
 
-function isLockedOut(ip) {
-  const entry = failedLogins.get(ip);
-  if (!entry) {
-    return false;
-  }
-  if (entry.resetAt <= Date.now()) {
-    failedLogins.delete(ip);
-    return false;
-  }
-  return entry.count >= MAX_FAILED_LOGINS;
-}
+// One lockout per secret: a correct API token does not reset failed logins, and the other way round.
+// label: name in the log.
+function createLockout(label) {
+  const failed = new Map(); // ip -> { count, resetAt }
 
-function recordFailedLogin(ip) {
-  const now = Date.now();
-  // Remove old entries, so the map does not grow forever.
-  for (const [key, entry] of failedLogins) {
-    if (entry.resetAt <= now) {
-      failedLogins.delete(key);
+  function isLockedOut(ip) {
+    const entry = failed.get(ip);
+    if (!entry) {
+      return false;
+    }
+    if (entry.resetAt <= Date.now()) {
+      failed.delete(ip);
+      return false;
+    }
+    return entry.count >= MAX_FAILED_LOGINS;
+  }
+
+  function recordFailure(ip) {
+    const now = Date.now();
+    // Remove old entries, so the map does not grow forever.
+    for (const [key, entry] of failed) {
+      if (entry.resetAt <= now) {
+        failed.delete(key);
+      }
+    }
+    const entry = failed.get(ip) || {count: 0, resetAt: now + LOCKOUT_MS};
+    entry.count++;
+    failed.set(ip, entry);
+    if (entry.count === MAX_FAILED_LOGINS) {
+      logger.warn(`${label}: too many failed attempts from ${ip}, locked for ${LOCKOUT_MS / 60000} min`);
     }
   }
-  const entry = failedLogins.get(ip) || {count: 0, resetAt: now + LOCKOUT_MS};
-  entry.count++;
-  failedLogins.set(ip, entry);
-  if (entry.count === MAX_FAILED_LOGINS) {
-    logger.warn(`Web UI: too many failed logins from ${ip}, locked for ${LOCKOUT_MS / 60000} min`);
-  }
+
+  return {isLockedOut, recordFailure, clear: (ip) => failed.delete(ip)};
 }
+
+const loginLockout = createLockout('Web UI');
+const apiLockout = createLockout('Wishlist API');
 
 // Compare in constant time. Hashing first gives both buffers the same length.
 function safeEqual(a, b) {
@@ -71,7 +84,7 @@ function requireAuth(req, res, next) {
   }
 
   const ip = req.ip;
-  if (isLockedOut(ip)) {
+  if (loginLockout.isLockedOut(ip)) {
     return res.status(429).json({error: 'Too many wrong passwords. Try again in 15 minutes.'});
   }
 
@@ -85,10 +98,10 @@ function requireAuth(req, res, next) {
     const decoded = Buffer.from(encoded, 'base64').toString('utf8');
     const pass = decoded.slice(decoded.indexOf(':') + 1);
     if (safeEqual(pass, token)) {
-      failedLogins.delete(ip);
+      loginLockout.clear(ip);
       return next();
     }
-    recordFailedLogin(ip);
+    loginLockout.recordFailure(ip);
   }
 
   // API calls get JSON, the web UI then opens the login page. Pages redirect directly.
@@ -140,14 +153,14 @@ function mountLogin(app) {
       return res.redirect(303, '/');
     }
     const ip = req.ip;
-    if (isLockedOut(ip)) {
+    if (loginLockout.isLockedOut(ip)) {
       return res.redirect(303, '/login?m=locked');
     }
     if (!safeEqual(String(req.body?.password ?? ''), token)) {
-      recordFailedLogin(ip);
-      return res.redirect(303, isLockedOut(ip) ? '/login?m=locked' : '/login?m=wrong');
+      loginLockout.recordFailure(ip);
+      return res.redirect(303, loginLockout.isLockedOut(ip) ? '/login?m=locked' : '/login?m=wrong');
     }
-    failedLogins.delete(ip);
+    loginLockout.clear(ip);
     const session = auth.createSession(token);
     res.cookie(auth.COOKIE_NAME, session.value, auth.cookieOptions(req, session.maxAgeMs));
     logger.info(`Web UI: sign in from ${ip}`);
@@ -159,6 +172,27 @@ function mountLogin(app) {
     res.clearCookie(auth.COOKIE_NAME, auth.cookieOptions(req));
     return res.redirect(303, config.web_auth_token ? '/login?m=out' : '/');
   });
+}
+
+// Auth for the external wishlist API (userscript). Token in "Authorization: Bearer <token>".
+// Without WISHLIST_API_TOKEN the API is off. No Host check: a foreign page does not know the token,
+// and browsers never send this header by themselves. So DNS rebinding and CSRF do not work here.
+function requireApiToken(req, res, next) {
+  const token = config.wishlist_api_token;
+  if (!token) {
+    return res.status(404).json({error: 'Wishlist API is off. Set WISHLIST_API_TOKEN in the config.'});
+  }
+  const ip = req.ip;
+  if (apiLockout.isLockedOut(ip)) {
+    return res.status(429).json({error: 'Too many wrong tokens. Try again in 15 minutes.'});
+  }
+  const [scheme, value] = (req.headers.authorization || '').split(' ');
+  if (scheme === 'Bearer' && value && safeEqual(value, token)) {
+    apiLockout.clear(ip);
+    return next();
+  }
+  apiLockout.recordFailure(ip);
+  return res.status(401).json({error: 'Wrong or missing token. Set the token in the Tampermonkey menu.'});
 }
 
 // CSRF guard for write requests. A foreign website can send a simple POST
@@ -183,6 +217,9 @@ function startServer() {
 
   if (config.web_ui_enabled) {
     mountLogin(app);
+    // Userscript API and the script file. Own auth, so before the session check.
+    app.use('/ext', requireApiToken, requireJson, extRoutes);
+    app.use('/userscript', userscriptRoutes);
     app.use('/api', requireAuth, requireJson);
     // Tells the web UI if sign out makes sense
     app.get('/api/session', (req, res) => res.json({authEnabled: !!config.web_auth_token}));
@@ -191,6 +228,7 @@ function startServer() {
     app.use('/api/events', eventsRoutes);
     app.use('/api/offers', offersRoutes);
     app.use('/api/inventory', inventoryRoutes);
+    app.use('/api/wishlist', wishlistRoutes);
     app.use('/api', tradesRoutes);
     app.use('/images', requireAuth, imagesRoutes);
 

@@ -16,6 +16,11 @@ const { createLock, CardReservations } = require('./reservations');
 const { groupCardsBySet, parseSetSize } = require('./inventory');
 const { buildSetRules } = require('./setRules');
 const bot = require('./bot');
+const wishlistStore = require('./wishlistStore');
+const { createWishlistService } = require('./wishlistService');
+const { itemKey } = require('./wishlist');
+const { PriceQueue } = require('./priceQueue');
+const { resolveCurrency, searchMarket, fetchPriceOverview, fetchOrderBook } = require('./market');
 
 const steamClient = new SteamUser();
 const community = new SteamCommunity();
@@ -75,12 +80,28 @@ function loadCardInventory() {
     });
 }
 
+// Bot inventory with a short cache. The web UI and the wishlist read it often.
+// maxAgeMs: an older cache loads again. Parallel calls share one request.
+let inventoryCache = null;   // { items, loadedAt }
+let inventoryLoading = null; // Promise of a running load
+
+async function getInventoryItems({ maxAgeMs = 60 * 1000 } = {}) {
+    if (inventoryCache && Date.now() - inventoryCache.loadedAt <= maxAgeMs) return inventoryCache;
+    if (!inventoryLoading) {
+        inventoryLoading = loadCardInventory()
+            .then(items => { inventoryCache = { items, loadedAt: Date.now() }; return inventoryCache; })
+            .finally(() => { inventoryLoading = null; });
+    }
+    return inventoryLoading;
+}
+
 // Counts cards in the bot inventory per market_hash_name.
 // Non-tradable cards count too, because they stay in the inventory.
 // Returns null on error. Then soft-give cards are not given.
 async function loadOwnedCardCounts() {
     try {
-        const inventory = await loadCardInventory();
+        // Fresh load: the check must see the current inventory
+        const { items: inventory } = await getInventoryItems({ maxAgeMs: 0 });
         const counts = new Map();
         inventory.forEach(item => counts.set(item.market_hash_name, (counts.get(item.market_hash_name) || 0) + 1));
         return counts;
@@ -96,6 +117,100 @@ const runExclusive = createLock();
 const reservations = new CardReservations();
 // After a done trade the inventory API can show old data for a short time.
 const RESERVATION_HOLD_MS = 60 * 1000;
+
+// ---- Wishlist ----
+
+// Currency for market prices: config value, or the wallet currency of the bot ('auto').
+function getMarketCurrency() {
+    const wallet = steamClient.wallet;
+    return resolveCurrency(config.market_currency, wallet && wallet.hasWallet ? wallet.currency : null);
+}
+
+// HTML of a badge page. It lists all cards of a set, also the missing ones, and the copies of the profile.
+// profileId: SteamID64, default the bot. The request goes in the bot session.
+async function loadBadgePageHtml(appId, foil = false, profileId = null) {
+    if (!steamClient.steamID) throw new Error('Bot is not logged in');
+    const profile = profileId || steamClient.steamID.getSteamID64();
+    // l=english: card names must match the English market names. The parser reads English texts too.
+    const url = `https://steamcommunity.com/profiles/${encodeURIComponent(profile)}/gamecards/${encodeURIComponent(appId)}/?l=english${foil ? '&border=1' : ''}`;
+    return new Promise((resolve, reject) => {
+        community.httpRequestGet(url, (err, response, body) => (err ? reject(err) : resolve(body)));
+    });
+}
+
+const priceQueue = new PriceQueue({
+    // wishlist is created below. The queue calls it only later, when it runs a job.
+    runJob: (job) => wishlist.runPriceJob(job),
+    // Web UI shows the progress live
+    onProgress: (status) => events.emit('wishlist', { type: 'prices', ...status }),
+    // New prices can reach a price alarm
+    onDone: () => wishlist.checkPriceAlarms(),
+    logger,
+});
+
+const wishlist = createWishlistService({
+    store: wishlistStore,
+    loadBadgePage: loadBadgePageHtml,
+    // Badge page of the main account: its level and its copies per card
+    loadMainBadgePage: (appId, foil) => {
+        const main = String(config.steam_main_account || '');
+        if (!/^\d{17}$/.test(main)) throw new Error('STEAM_MAIN_ACCOUNT is not a SteamID64');
+        return loadBadgePageHtml(appId, foil, main);
+    },
+    getMainAccount: () => String(config.steam_main_account || ''),
+    onMainSync: (status) => events.emit('wishlist', { type: 'main', ...status }),
+    // Market requests go without the bot session. So a market block does not touch the bot account.
+    searchMarket: (query, opts) => searchMarket(query, opts),
+    loadInventoryItems: async (opts) => (await getInventoryItems(opts)).items,
+    getSetRules: () => getTradeRules().setRules,
+    getCurrency: getMarketCurrency,
+    fetchOrderBook: (hash) => fetchOrderBook(hash),
+    fetchPriceOverview: (hash, currency) => fetchPriceOverview(hash, currency),
+    priceQueue,
+    sendDiscord: (text) => sendDiscordMessage(text),
+    saveSetSize,
+    logger,
+});
+wishlist.startAutoRefresh();
+wishlist.startMainSync();
+
+// Cards the bot gives that need a check against its inventory:
+// duplicates-only games, and wishlist cards when the protection is on.
+function cardsToCheck(itemsToGive, rules) {
+    return itemsToGive.filter(item => rules.setRules.duplicatesOnly.includes(item.appId)
+        || (rules.wishlistNeeds?.get(itemKey(item))?.need || 0) > 0);
+}
+
+// Discord message when a done trade brings cards the wishlist still needs. Off by default.
+async function notifyWishlistTrade(steamOffer) {
+    if (!config.discord_notify_wishlist_cards) return;
+    const offer = mapSteamOffer(steamOffer);
+    if (!wishlist.offerHasWishlistCards(offer.itemsToReceive)) return;
+    // New asset IDs of the received cards. They tell if the inventory shows the state after the trade.
+    let newAssetIds = null;
+    try {
+        const received = await new Promise((resolve, reject) => steamOffer.getExchangeDetails(
+            (err, status, time, receivedItems) => (err ? reject(err) : resolve(receivedItems))));
+        newAssetIds = new Set(received.map(item => String(item.new_assetid)).filter(id => id && id !== 'undefined'));
+        if (newAssetIds.size === 0) newAssetIds = null;
+    } catch (err) {
+        // Without the IDs: wait until the inventory API shows the trade
+        logger.warn(`Wishlist: no trade details for offer ${steamOffer.id}: ${err.message}. Waiting for the inventory.`);
+        await new Promise(resolve => setTimeout(resolve, RESERVATION_HOLD_MS));
+    }
+    const { items } = await getInventoryItems({ maxAgeMs: 0 });
+    const message = wishlist.tradeMessage({
+        tradeId: steamOffer.id,
+        partnerName: getTrade(steamOffer.id)?.partner_name || null,
+        receivedItems: offer.itemsToReceive,
+        inventoryItems: items,
+        newAssetIds,
+    });
+    if (message && wishlistStore.markTradeNotified(steamOffer.id)) {
+        logger.info(`Wishlist: trade ${steamOffer.id} brought wishlist cards`);
+        sendDiscordMessage(message);
+    }
+}
 
 // Trade hold days of partner and bot. Returns null on error.
 function loadEscrowDays(steamOffer) {
@@ -306,7 +421,9 @@ async function handleNewOffer(steamOffer) {
     logger.debug(`ItemsToGive: (${offer.itemsToGive.length}) ${itemsToText(offer.itemsToGive)}`);
 
     const rules = getTradeRules();
-    const softGiveItems = offer.itemsToGive.filter(item => rules.setRules.duplicatesOnly.includes(item.appId));
+    // Hot reload: read the switch per offer
+    rules.wishlistNeeds = config.wishlist_protect_cards ? wishlist.needs() : null;
+    const softGiveItems = cardsToCheck(offer.itemsToGive, rules);
     const escrow = await loadEscrowDays(steamOffer);
 
     let result;
@@ -322,6 +439,14 @@ async function handleNewOffer(steamOffer) {
         result = validateOffer(offer, rules);
     }
     lines.push(...result.discordLines);
+
+    // Wishlist cards in the offer. Only a note, the rules decide.
+    try {
+        const wishlistLine = await wishlist.offerLine(offer.itemsToReceive);
+        if (wishlistLine) lines.push(wishlistLine);
+    } catch (err) {
+        logger.warn(`Wishlist: could not check offer ${steamOffer.id}: ${err.message}`);
+    }
 
     // Trade hold is only reported. The offer is not declined because of it.
     if (escrow === null) {
@@ -378,8 +503,12 @@ async function handleNewOffer(steamOffer) {
 manager.on('receivedOfferChanged', (offer) => {
     // Web UI reloads the open offers live.
     events.emit('offer', { trade_id: String(offer.id), state: TradeOfferManager.ETradeOfferState[offer.state] });
-    if (!reservations.has(offer.id)) return;
     const S = TradeOfferManager.ETradeOfferState;
+    // Cards are in the inventory only in state Accepted. With a trade hold this comes after the hold.
+    if (offer.state === S.Accepted) {
+        notifyWishlistTrade(offer).catch(err => logger.warn(`Wishlist: notification for offer ${offer.id} failed: ${err.message}`));
+    }
+    if (!reservations.has(offer.id)) return;
     if (offer.state === S.Active || offer.state === S.CreatedNeedsConfirmation) return;
     if (offer.state === S.Accepted || offer.state === S.InEscrow) {
         // Cards left the inventory. Keep the reservation until the inventory API shows it.
@@ -474,7 +603,24 @@ async function getActiveReceivedOffer(id) {
 }
 
 // Active offers the bot received. Joined with the stored check result.
-function getOpenOffers() {
+// Marks wishlist cards in offers or trades for the web UI (item.wishlist = true).
+// entries: [{ items_to_receive, items_to_give }]. The inventory may be up to 5 minutes old here.
+async function markWishlistItems(entries) {
+    if (!entries.some(e => wishlist.offerHasWishlistCards([...e.items_to_receive, ...e.items_to_give]))) return entries;
+    try {
+        const state = await wishlist.remainingNeeds({ maxAgeMs: 5 * 60 * 1000 });
+        entries.forEach(e => wishlist.markItems(state, e.items_to_receive, e.items_to_give));
+    } catch (err) {
+        logger.warn(`Wishlist: could not mark cards: ${err.message}`);
+    }
+    return entries;
+}
+
+async function getOpenOffers() {
+    return markWishlistItems(await loadOpenOffers());
+}
+
+function loadOpenOffers() {
     return new Promise((resolve, reject) => {
         manager.getOffers(TradeOfferManager.EOfferFilter.ActiveOnly, null, (err, sent, received) => {
             if (err) return reject(err);
@@ -506,8 +652,9 @@ function getOpenOffers() {
 // Protected cards are reserved, so parallel offers count them as gone.
 async function manualAcceptOffer(id) {
     const steamOffer = await getActiveReceivedOffer(id);
-    const softGiveIds = getTradeRules().setRules.duplicatesOnly;
-    const softGiveItems = mapSteamOffer(steamOffer).itemsToGive.filter(item => softGiveIds.includes(item.appId));
+    const rules = getTradeRules();
+    rules.wishlistNeeds = config.wishlist_protect_cards ? wishlist.needs() : null;
+    const softGiveItems = cardsToCheck(mapSteamOffer(steamOffer).itemsToGive, rules);
     if (softGiveItems.length > 0) {
         await runExclusive(async () => reservations.reserve(steamOffer.id, softGiveItems));
     }
@@ -529,17 +676,18 @@ async function manualDeclineOffer(id) {
 
 // Cards of the bot grouped by set. Short cache: the web UI can reload often.
 const INVENTORY_CACHE_MS = 60 * 1000;
-let inventoryCache = null;
 
 async function getInventorySets({ refresh = false } = {}) {
-    if (refresh || !inventoryCache || inventoryCache.expiresAt < Date.now()) {
-        inventoryCache = { items: await loadCardInventory(), loadedAt: Date.now(), expiresAt: Date.now() + INVENTORY_CACHE_MS };
-    }
+    const inventory = await getInventoryItems({ maxAgeMs: refresh ? 0 : INVENTORY_CACHE_MS });
     const rules = getTradeRules();
-    const sets = groupCardsBySet(inventoryCache.items, { neverGive: rules.setRules.neverGiveIds(), duplicatesOnly: rules.setRules.duplicatesOnly });
+    const sets = groupCardsBySet(inventory.items, { neverGive: rules.setRules.neverGiveIds(), duplicatesOnly: rules.setRules.duplicatesOnly });
     const sizes = getSetSizes([...new Set(sets.map(s => s.appId))]);
-    sets.forEach(set => { set.setSize = sizes.get(set.appId) ?? null; });
-    return { loadedAt: inventoryCache.loadedAt, sets };
+    const onWishlist = new Set(wishlist.listKeys().map(k => `${k.appId}_${k.foil ? 1 : 0}`));
+    sets.forEach(set => {
+        set.setSize = sizes.get(set.appId) ?? null;
+        set.onWishlist = onWishlist.has(`${set.appId}_${set.foil ? 1 : 0}`);
+    });
+    return { loadedAt: inventory.loadedAt, sets };
 }
 
 // Set size from the badge page of the bot. Normal and foil sets have the same size.
@@ -547,15 +695,26 @@ async function getInventorySets({ refresh = false } = {}) {
 async function loadSetSize(appId) {
     const cached = getSetSizes([appId]).get(String(appId));
     if (cached) return cached;
-    if (!steamClient.steamID) throw new Error('Bot is not logged in');
-    const url = `https://steamcommunity.com/profiles/${steamClient.steamID.getSteamID64()}/gamecards/${encodeURIComponent(appId)}/`;
-    const html = await new Promise((resolve, reject) => {
-        community.httpRequestGet(url, (err, response, body) => (err ? reject(err) : resolve(body)));
-    });
-    const size = parseSetSize(html);
+    const size = parseSetSize(await loadBadgePageHtml(appId));
     if (!size) throw new Error('Set size not found on badge page');
     saveSetSize(appId, size);
     return size;
 }
 
-bot.register({ getOpenOffers, manualAcceptOffer, manualDeclineOffer, getInventorySets, loadSetSize });
+bot.register({
+    getOpenOffers, manualAcceptOffer, manualDeclineOffer, getInventorySets, loadSetSize, markWishlistItems,
+    getWishlist: () => wishlist.getView(),
+    addWishlistSet: (data) => wishlist.addSet(data),
+    updateWishlistGoal: (appId, foil, goalLevel) => wishlist.updateGoal(appId, foil, goalLevel),
+    // Starts the main account load. It runs in the background, the web UI gets events.
+    syncWishlistMain: () => {
+        wishlist.syncMain().catch(err => logger.warn(`Wishlist: main account load failed: ${err.message}`));
+        return wishlist.mainSyncStatus();
+    },
+    updateWishlistOther: (appId, foil, name, count) => wishlist.updateOtherCount(appId, foil, name, count),
+    updateWishlistAlarm: (appId, foil, limit) => wishlist.updateAlarm(appId, foil, limit),
+    removeWishlistSet: (appId, foil) => wishlist.removeSet(appId, foil),
+    refreshWishlistPrices: (opts) => wishlist.refreshPrices(opts),
+    wishlistSummary: (appId, foil) => wishlist.summary(appId, foil),
+    wishlistKeys: () => wishlist.listKeys(),
+});

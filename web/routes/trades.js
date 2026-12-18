@@ -1,17 +1,25 @@
 const express = require('express');
 const {getTrades, getTradeAggregates, getMessages, getReasonStats} = require('../../db');
+const bot = require('../../bot');
 
 const router = express.Router();
 
-router.get('/trades', (req, res) => {
+router.get('/trades', async (req, res) => {
   const {from, to, accepted, limit} = req.query;
-  res.json(getTrades({
+  const trades = getTrades({
     from: from != null ? Number(from) : undefined,
     to: to != null ? Number(to) : undefined,
     accepted: accepted === undefined ? undefined : (accepted === 'true'
         || accepted === '1'),
     limit: limit != null ? Number(limit) : undefined,
-  }));
+  });
+  // Marks cards of the current wishlist. Without the bot (e.g. tests) the list stays as it is.
+  try {
+    await bot.call('markWishlistItems', trades);
+  } catch {
+    // no marks
+  }
+  res.json(trades);
 });
 
 router.get('/trades/stats', (req, res) => {

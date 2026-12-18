@@ -18,6 +18,7 @@ It reports every offer to Discord, forwards chat messages to your main account a
 - **Uptime Kuma** push heartbeat every 60 seconds.
 - **Prometheus metrics** at `/metrics`.
 - **SQLite storage** for trade history, statistics and chat messages.
+- **Wishlist** of card sets you collect, with Steam market prices (see [Wishlist](#wishlist)). The bot keeps the cards the wishlist still needs and marks offers that bring them.
 
 ### Web UI
 | Tab | Content |
@@ -26,6 +27,7 @@ It reports every offer to Discord, forwards chat messages to your main account a
 | **Open offers** | Active offers on Steam with the reasons of the bot. Accept or decline them with one click (with a confirm dialog). A manual accept does not check the rules again. Protected cards are still reserved. Each manual action goes to Discord. The tab shows the number of open offers. |
 | **Trades** | The last 100 offers with partner, card images, status and decline reason. Shows automatic declines and manual actions. Filter by accepted or declined. Updates **live** when a new offer arrives. |
 | **Inventory** | Cards of the bot by set (normal and foil apart), with duplicates and set progress. Filter by name, protected sets or sets with duplicates. The set size comes from the badge page of the bot. It loads when you open a set, or for all sets with "Load missing set sizes" (one after the other, with a pause for Steam). Loaded sizes stay in the database for good. |
+| **Wishlist** | Card sets you collect, with target, progress, market prices and costs. See [Wishlist](#wishlist). |
 | **Config** | All settings, grouped by topic. Trade rules apply instantly. Other settings need a restart. Secrets are masked and never sent to the browser. |
 | **Status** | Login state, uptime, reconnect attempts, last heartbeat and last error. Refreshes every 10 seconds. |
 
@@ -55,6 +57,8 @@ The bot checks each offer in this order. The offer is accepted only if all check
 
 All other declined offers stay open for a manual check. For example: wrong ratio, extra items the bot receives, cards the bot may not get, an offer where only some given cards are last copies, or an inventory that does not load.
 
+**Wishlist protection** (only if `WISHLIST_PROTECT_CARDS=true`, the default): the bot does not give a card if it then has fewer copies than the wishlist still needs. This also applies to same-set swaps. Such offers stay open for a manual check (reason `wishlist_protected`). If the inventory does not load, the offer stays open too.
+
 **Mobile confirmation:** if the confirmation fails, the bot tries again 2 times (every 15 seconds). After that it sends a Discord message.
 
 Example: the bot gives 1 normal card of game A and receives 2 normal cards of game B → accepted.
@@ -82,6 +86,49 @@ You can put a game in more than one list. The lists combine like this:
 Examples:
 - `ONLY_SAME_SET_SWAP_APP_IDS` + `ONLY_GIVE_1_FOR_2_APP_IDS`: the bot swaps and gives these cards. Its count of them does not grow.
 - `ONLY_SAME_SET_SWAP_APP_IDS` + `GIVE_ONLY_DUPLICATES_APP_IDS`: the bot swaps only duplicates. Add `ONLY_GET_CROSS_SET_APP_IDS` to also collect these cards in cross-set trades.
+
+## Wishlist
+
+The **Wishlist** tab lists card sets you collect. An entry is one set of a game, normal or foil.
+
+- **Goal level:** the badge level you want. Default: 5 for normal sets, 1 for foil sets.
+- **Sets still wanted** = goal level − badge level of the main account. When you craft a badge on the main account, this count goes down by itself.
+- **Per card:** *Main* is the number of copies on your main account. *Other* is the number on other accounts. You enter it by hand, and no load or import changes it. *Bot* is the number in the bot inventory.
+- **Still needed** = sets still wanted − main − other − bot.
+- **Extra** = bot − (sets still wanted − main − other). The bot has these copies more than the wishlist needs, so it can trade them. Each set shows the count and their value at the lowest price. The summary shows the count of all sets.
+- **Prices** are the offers on the Steam market, in the currency of `MARKET_CURRENCY`. The bot loads the order book of each card from its market page. So the cost of more than 1 copy is exact: copy 1 at the lowest price, copy 2 at the next price, and so on. A `+` marks a lower limit: a price is missing, or a card has only the lowest price (no order book). *only N listed* means the market has fewer copies than needed.
+- The tab shows the price of 1 full set and the cost to the goal level, per set and in total. **Buy missing cards** opens the Steam multibuy page with the missing cards.
+- **Price alarm:** enter a limit per set. When the cost to the goal level falls to the limit or below, the bot sends a Discord message with the cost and the buy link. The next message comes only after the cost went above the limit again. If the cost is below the limit when you enter it, no message comes. The bot checks after each price refresh. It does not check if a price is missing, the market has too few copies, or the bot inventory does not load. The limit is in the currency of `MARKET_CURRENCY`.
+- **Price refresh:** prices load in the background, one request after the other. The bot loads prices older than 12 hours by itself. **Refresh prices** skips prices younger than 5 minutes. Steam limits market requests hard. After a rate limit answer (HTTP 429) the bot pauses 2 minutes, then 4, 8, 16 and 30 minutes, and then stops until the next refresh. A block can last some hours.
+- **Requests:** market requests go without login. The market search gives the lowest prices of all cards of a game, in USD. If `MARKET_CURRENCY` is `USD`, one search per game is enough, but without an order book. For other currencies the bot loads the market page of each card (one request per card, with the order book). If the market page has no order book, or Steam sends it in another currency, the bot uses a single price request (`priceoverview`) instead. Then the cost is a lower limit.
+- **Main account:** the bot loads the badge page of `STEAM_MAIN_ACCOUNT` for each set: the badge level and the copies per card. It does this 2 minutes after the start, then every 12 hours, and when you add a set. **Load main account** starts it at once. One page per set, one after the other. The profile of the main account must be public. These are not market requests, so the market limit does not apply.
+- **Rule conflicts:** the wishlist does not change the trade rules. If a set rule stops the bot from getting the cards in normal trades (e.g. `NEVER_GET_APP_IDS`), the set shows a hint.
+- **Market names:** the bot finds the market names of a set with the Steam market search. If the search finds no name for a card, the name is guessed and marked *guessed*. When the bot owns such a card, it takes the real name from its inventory.
+
+You can add a set by App ID in the Wishlist tab, with **Add to wishlist** in an open set of the Inventory tab, or from Steam pages with the userscript.
+
+**Marks and messages:**
+- Cards the wishlist still needs have a frame and a **Wishlist** badge in Open offers and Trades. Given cards that the wishlist needs are marked too.
+- The Discord message of a new offer gets a line like `⭐ Bot gets 2 wishlist cards: …`.
+- With `DISCORD_NOTIFY_WISHLIST_CARDS=true`, a done trade that brings needed cards sends one extra Discord message. It shows the progress per card (e.g. 2/5 → 3/5), the value and complete sets. With a trade hold, the message comes after the hold.
+
+### Userscript
+
+The userscript adds a button to Steam pages. It calls the bot to put the set on the wishlist.
+
+1. Set `WISHLIST_API_TOKEN` (at least 16 characters, e.g. a random password).
+2. Install [Tampermonkey](https://www.tampermonkey.net/) and open `http://<bot address>:<port>/userscript/steam-wishlist.user.js`. The bot puts its address in the script. The Wishlist tab has a link to it.
+3. On a Steam page, open the Tampermonkey menu, select **Set bot token** and enter the token. **Set bot address** changes the address.
+
+| Page | Button |
+|---|---|
+| Store page of a game | Adds the normal set. Disabled if the game has no trading cards. |
+| Badge page (`/gamecards/<appId>/`, foil with `?border=1`) | Adds the set. On your own badge page it also imports your badge level and your cards at once: *Main* = your copies. The goal level stays. If the badge has the max level and the set is not on the list, nothing is added. |
+| Badge overview (`/badges/`) | A small button per badge |
+
+The import works only when you are signed in to Steam with `STEAM_MAIN_ACCOUNT`. You do not need it: the bot loads the main account every 12 hours itself. Use it to update a set at once, e.g. after you craft a badge.
+
+The script uses `GM_xmlhttpRequest`. So the call from the HTTPS Steam page to the bot over HTTP in the LAN works without CORS or mixed-content errors.
 
 ## Requirements
 
@@ -143,6 +190,10 @@ All settings are in `.env`. You can also change them in the **Config** tab of th
 | `GIVE_ONLY_DUPLICATES_APP_IDS` | The bot gives these cards only if it keeps at least 1 copy of each | no |
 | `AUTO_DECLINE_CLEAR_CASES` | `true` declines clear cases automatically (see [Trade rules](#trade-rules)). Default: `false` | no |
 | `IGNORE_MESSAGES_FROM` | SteamID64s whose chat messages are not forwarded | no |
+| `MARKET_CURRENCY` | Currency of the wishlist prices: `auto` or a code like `EUR`, `USD`. `auto` uses the wallet currency of the bot, without a wallet `EUR`. Default: `auto` | no |
+| `WISHLIST_PROTECT_CARDS` | `true`: the bot does not give cards the wishlist still needs (see [Trade rules](#trade-rules)). Default: `true` | no |
+| `DISCORD_NOTIFY_WISHLIST_CARDS` | `true`: one extra Discord message per done trade that brings cards the wishlist needs. Default: `false` | no |
+| `WISHLIST_API_TOKEN` | Token for the userscript API `/ext/wishlist`. At least 16 characters. Empty: the API is off. | no |
 
 Lists are comma-separated, e.g. `730,570,440`.
 
@@ -164,6 +215,8 @@ Optional environment variables (not in the web UI):
 - **Write requests** (save config, accept or decline offers) must send `Content-Type: application/json`. Other types get `415`. This protects against CSRF: another website cannot send JSON to the bot without a CORS preflight, and the server allows no CORS.
 - **Never expose the web UI to the internet without an HTTPS reverse proxy.** Without HTTPS, the password and the session cookie travel in plain text.
 - `/metrics` needs no login. It shows only trade counts and process metrics.
+- **`/ext/wishlist`** (userscript API) has its own token, `WISHLIST_API_TOKEN`, sent as `Authorization: Bearer <token>`. It can only read the wishlist state and add sets. Without the token the API is off (`404`). After 10 wrong tokens, the IP is locked for 15 minutes. There is no Host check: browsers never send this header by themselves, so another website cannot use the API.
+- Behind a reverse proxy all requests come from the proxy IP. Then the lockouts count all clients together.
 - **Never commit** `.env`, maFiles or the database. `.gitignore` covers these files.
 
 ## Monitoring
@@ -213,7 +266,15 @@ All `/api` endpoints need the same auth as the web UI: the session cookie from t
 | `GET /api/messages?limit=` | Stored chat messages |
 | `GET /api/config` | Current config. Secrets show only if they are set. |
 | `POST /api/config` | Update config (JSON body with field keys). Empty secret fields keep the current value. |
-| `GET /api/events` | Server-Sent Events stream. Sends `trade` for each new offer and `offer` when an offer changes on Steam. |
+| `GET /api/events` | Server-Sent Events stream. Sends `trade` for each new offer, `offer` when an offer changes on Steam and `wishlist` for the progress of the price queue and the main account load. |
+| `GET /api/wishlist` | Wishlist sets with cards, counts, prices, costs, the price queue state and the main account load state |
+| `POST /api/wishlist` | Add a set: `{ appId, foil, goalLevel? }` |
+| `PATCH /api/wishlist/:appId/:foil` | Set the goal level: `{ goalLevel }`. `foil` is `0` or `1`. |
+| `POST /api/wishlist/main/sync` | Load the main account now. Runs in the background, the `wishlist` event shows the progress. |
+| `PATCH /api/wishlist/:appId/:foil/cards` | Set the copies on other accounts: `{ name, other }` |
+| `PATCH /api/wishlist/:appId/:foil/alarm` | Set the price alarm: `{ limit }` in currency units (e.g. `2.5`), `null` = off. Answer: `{ alarmPrice, alarmReached }` |
+| `DELETE /api/wishlist/:appId/:foil` | Remove a set |
+| `POST /api/wishlist/prices/refresh` | Queue prices older than 5 minutes. `{ appId?, foil? }`: only one set. |
 
 These need no session:
 
@@ -222,6 +283,15 @@ These need no session:
 | `GET /login`, `POST /login` | Login page and form (`password` field). Sets the session cookie. |
 | `POST /logout` | Deletes the session cookie |
 | `GET /metrics` | Prometheus metrics |
+| `GET /userscript/steam-wishlist.user.js` | The userscript with the address of this server |
+
+The userscript API needs `Authorization: Bearer <WISHLIST_API_TOKEN>`:
+
+| Endpoint | Description |
+|---|---|
+| `GET /ext/wishlist` | `{ sets: [{ appId, foil }] }`: all sets on the wishlist |
+| `GET /ext/wishlist/:appId?foil=0\|1` | Short state of one set (target, cards still needed, rule hints) |
+| `POST /ext/wishlist` | Add a set: `{ appId, foil, import? }`. `import`: `{ viewerSteamId, level, cards: [{ name, owned }] }` from the badge page of the main account. Answer: `{ status: added\|exists\|updated\|complete, set }` |
 
 ## Development
 
@@ -244,6 +314,11 @@ inventory.js              Groups the bot inventory by set, reads set sizes from 
 bot.js                    Bridge between web routes and the bot (no circular require)
 config.js                 Loads and writes .env, field metadata for the web UI
 db.js, migrations.js      SQLite storage and schema migrations
+wishlist.js               Wishlist logic: needs, protection check, costs, view, price alarm, Discord text (no I/O)
+wishlistStore.js          Wishlist and market price tables
+wishlistService.js        Wishlist actions for web UI, userscript API and bot
+market.js                 Steam market: search, prices, order book, currencies, badge page parser
+priceQueue.js             Loads market prices one after the other, pauses on rate limits
 discord.js                Discord webhook
 metrics.js                Prometheus metrics
 events.js                 Event bus between bot and web server
@@ -253,7 +328,8 @@ logger.js                 Winston logger with daily log files
 web/server.js             Express server, auth, login and logout
 web/auth.js               Signed session cookie for the login
 web/login.html            Login page template (rendered by the server)
-web/routes/               API routes (status, config, trades, offers, inventory, events, images)
+web/routes/               API routes (status, config, trades, offers, inventory, wishlist, events, images,
+                          ext = userscript API, userscript = serves the userscript)
 web/public/index.html     Web UI page
 web/public/app.js         Web UI logic
 web/public/tokens.css     Design tokens and fonts, shared by web UI and login page
@@ -262,4 +338,5 @@ web/public/login.css      Login page styles
 web/public/login.js       Login page: show or hide the password
 web/public/fonts/         Barlow font files (SIL Open Font License, see OFL.txt)
 scripts/                  Manual maintenance scripts
+userscript/               Tampermonkey userscript template (the server fills in its address)
 ```

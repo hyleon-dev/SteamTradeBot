@@ -801,3 +801,56 @@ describe('Set rules', () => {
         expect(rules.neverGiveIds().sort()).toEqual(['1', '2', '3']);
     });
 });
+
+// ─── Wishlist protection ─────────────────────────────────────────────────────
+
+describe('Wishlist protection', () => {
+    const { buildNeeds } = require('./wishlist');
+    // Wishlist: set 99, target 3, card "Test Card" with no copies elsewhere
+    const needs = buildNeeds([{
+        app_id: '99', foil: 0, game: 'Game99', target: 3,
+        cards: [{ name: 'Test Card', market_hash_name: '99-Test Card', main_count: 0, other_count: 0 }],
+    }]);
+    const rules = (owned, extra = {}) => ({ ...DEFAULT_CONFIG, ownedCounts: owned, wishlistNeeds: needs, ...extra });
+
+    test('bot has fewer copies than needed → offer stays open', () => {
+        const result = validateOffer(offer([card(99)], [card(1), card(1)]), rules(new Map([['99-Test Card', 3]])));
+        expect(result.accepted).toBe(false);
+        expect(codes(result)).toEqual(['wishlist_protected']);
+        expect(result.reasons[0].text).toContain('has 3, gives 1, wishlist needs 3');
+        expect(result.autoDecline).toBe(false);
+    });
+
+    test('copies above the need can go', () => {
+        const result = validateOffer(offer([card(99)], [card(1), card(1)]), rules(new Map([['99-Test Card', 4]])));
+        expect(result.accepted).toBe(true);
+    });
+
+    test('same-set swap is blocked too', () => {
+        const result = validateOffer(
+            offer([card(99)], [card(99, 'cardborder_0', 'Other Card')]),
+            rules(new Map([['99-Test Card', 2]])),
+        );
+        expect(codes(result)).toContain('wishlist_protected');
+    });
+
+    test('inventory missing → manual check', () => {
+        const result = validateOffer(offer([card(99)], [card(1), card(1)]), rules(null));
+        expect(codes(result)).toEqual(['inventory_missing']);
+        expect(result.reasons[0].text).toContain('wishlist cards');
+    });
+
+    test('protection off (no needs) → no check', () => {
+        const result = validateOffer(offer([card(99)], [card(1), card(1)]), { ...DEFAULT_CONFIG, ownedCounts: new Map() });
+        expect(result.accepted).toBe(true);
+    });
+
+    test('foil copy of a normal wishlist card is not protected', () => {
+        const result = validateOffer(
+            offer([card(99, 'cardborder_1')], [card(1, 'cardborder_1'), card(1, 'cardborder_1')]),
+            rules(new Map()),
+        );
+        expect(codes(result)).not.toContain('wishlist_protected');
+        expect(result.accepted).toBe(true);
+    });
+});

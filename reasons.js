@@ -8,6 +8,7 @@ const TEXT_PATTERNS = [
     [/^🔴 Bot would get items that are not trading cards/, 'non_card_get'],
     [/^🔴 Bot inventory could not be loaded/, 'inventory_missing'],
     [/^🔴 Bot would give its last copy/, 'last_copy'],
+    [/^🔴 Bot would give cards it still needs for the wishlist/, 'wishlist_protected'],
     [/^🔴 Bot would give cards of games it never gives/, 'never_give'],
     [/^🔴 Bot would get cards of games it never takes/, 'never_get'],
     [/^🔴 Bot gives these cards only in same-set swaps/, 'same_set_give'],

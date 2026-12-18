@@ -35,6 +35,11 @@ const FIELDS = [
     { key: 'give_only_duplicates_app_ids', env: 'GIVE_ONLY_DUPLICATES_APP_IDS', type: 'ids', secret: false, hotReload: true },
     { key: 'auto_decline_clear_cases', env: 'AUTO_DECLINE_CLEAR_CASES', type: 'bool', secret: false, hotReload: true, default: false },
     { key: 'ignore_messages_from', env: 'IGNORE_MESSAGES_FROM', type: 'ids', secret: false, hotReload: true },
+    // Wishlist
+    { key: 'market_currency', env: 'MARKET_CURRENCY', type: 'string', secret: false, hotReload: true, default: 'auto' },
+    { key: 'wishlist_protect_cards', env: 'WISHLIST_PROTECT_CARDS', type: 'bool', secret: false, hotReload: true, default: true },
+    { key: 'discord_notify_wishlist_cards', env: 'DISCORD_NOTIFY_WISHLIST_CARDS', type: 'bool', secret: false, hotReload: true, default: false },
+    { key: 'wishlist_api_token', env: 'WISHLIST_API_TOKEN', type: 'string', secret: true, hotReload: true },
     // Web UI
     { key: 'web_ui_enabled', env: 'WEB_UI_ENABLED', type: 'bool', secret: false, hotReload: false, default: true },
     { key: 'web_host', env: 'WEB_HOST', type: 'string', secret: false, hotReload: false, default: '127.0.0.1' },
